@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added travel. Real roads join the village to Bodija, Mile 12, Zaki Biam and Dawanau, and a trip takes one to three days.
+- A driver is a villager. A passenger offers a fare, the driver agrees, and the driver pays the road. Drivers can also go alone.
+- Far markets buy and sell at set prices: yam is cheap in Zaki Biam, beans and maize in Dawanau, and palm oil sells dear in the north.
+- Yam spoils on the road and checkpoints sometimes take N1,000 from the driver.
+- People can now deal only with someone in the same place, and a farm yields nothing while its owner is away.
+- The page shows the roads with their days and distance, travellers moving along them, market prices, a thread from each child to its parent, each villager's strength, and the dead in grey.
 - Added loans with a pledge. Unpaid loans default at night and the lender keeps the pledge.
 - Added hired work with a daily wage. Paid hands raise what a farm yields.
 - Added children. A parent gives part of their own strength, money and food, and the village holds 12 at most.

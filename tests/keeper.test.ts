@@ -180,7 +180,7 @@ test("one villager offers, another accepts, and the keeper moves the money and g
   assert.deepEqual(v.keeper.galaxy(0).offers, [{ id: 1, maker: "Ade", side: "sell", good: "yam", remaining: 4, price: 2300, to: null }]);
   await turnOf(v, "Bisi", asking("Ade", "I go take two.", { act: "accept", offer: 1, qty: 2 }));
   assert.ok(v.calls[1].prompt.includes("#1 Ade sells 4 yam at N2,300 each"));
-  assert.ok(v.calls[1].prompt.includes("You have N60,000 and 30 rice."));
+  assert.ok(v.calls[1].prompt.includes("You have N60,000 and 30 rice (30 units in all)."));
   const trade = v.keeper.galaxy(0).events.find((e) => e.kind === "trade")!;
   assert.deepEqual(trade.body, { offer: 1, seller: "Ade", buyer: "Bisi", good: "yam", qty: 2, price: 2300, total: 4600 });
   assert.deepEqual([money(v, "Ade"), money(v, "Bisi")], [24600, 55400]);

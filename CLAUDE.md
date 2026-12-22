@@ -14,7 +14,7 @@ Short on purpose (under 60 lines). Rules live in `RULE.md`; read it first. The b
 - `src/routes.ts` routes, sign-in, sessions. Deny by default; only listed paths are open.
 - `src/village.ts` the Durable Object. Wraps the keeper and runs turns on an alarm.
 - `src/keeper.ts` the keeper's rules as plain code: turns, days, asks, pacing, the switch.
-- `src/economy.ts` the ledger. `src/life.ts` loans, jobs, children, CVs. Only these move money, goods or compute.
+- `src/economy.ts` the ledger. `src/life.ts` loans, jobs, children, CVs. `src/travel.ts` roads, trips, far markets. Only these move money, goods or compute.
 - `src/migrations.ts` numbered database changes. Never edit an applied one; add a new one.
 - `src/eventlog.ts` the append-only log. `src/sessions.ts` sessions and sign-in limits.
 - `src/ai.ts` the one AI layer. `src/pacer.ts` keeps calls slow (VIL-12).

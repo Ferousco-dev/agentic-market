@@ -12,15 +12,17 @@
 
 - Stage 2: loans with a pledge, hired work, CVs, children, new trades, notes, weather (2026-12-22, tests only; one short live run).
 
+- Stage 3 travel: real roads, paid trips with driver agents, far markets, spoilage, checkpoints, and all of it on the sky page (2026-12-22, tests and a browser check with placed data; no real model has travelled yet).
+
 ## Now
-- Travel: real places, paid trips, driver agents, far markets, spoilage.
+- Launch on Cloudflare (needs the owner's yes, sign-in and live secrets). Steps are in `docs/launch.md`.
 
 ## Next
-1. The watching page, next round: travel and families on the sky, pushed updates instead of polling, the owner's logo.
-3. Launch on Cloudflare (needs the owner's yes, sign-in and live secrets).
+1. Watch a long live run and tune: do villagers travel, borrow, hire and have children on their own?
+2. The watching page, next round: pushed updates instead of polling, the owner's logo.
+3. Prices that follow the seasons.
 4. Stage 4: Notion, Sheets, web access, open-source music and journals.
 
 ## Open questions for the owner
 - Add TypeScript as a type checker? It is already in the local cache, so no download.
-- Population cap for births.
 - When to deploy to Cloudflare for the first time.

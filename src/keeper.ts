@@ -15,6 +15,8 @@ import { logIsProtected } from "./migrations.ts";
 import { failed, fresh, mayCall, refused, succeeded } from "./pacer.ts";
 import type { PaceState } from "./pacer.ts";
 import * as sessions from "./sessions.ts";
+import * as travel from "./travel.ts";
+import { TRAVEL } from "./travel.ts";
 import type { Sql } from "./sql.ts";
 
 export const VILLAGE = {
@@ -32,11 +34,15 @@ export interface Place { id: string; name: string; state: string; zone: string; 
 export interface Villager {
   id: number; name: string; occupation: string; placeId: string; brainId: string; family: string; alive: boolean;
   money: number; tokens: number; holdings: Holding[]; parent: string | null; bornDay: number; cv: Cv;
+  home: string; onRoadTo: string | null; arriveDay: number | null;
 }
+export interface TripView { id: number; passenger: string; driver: string; from: string; to: string; fare: number; days: number; arriveDay: number | null; status: string }
+export interface RouteView { a: string; b: string; km: number; days: number }
+export interface StallView { place: string; good: string; sellsAt: number | null; buysAt: number | null }
 export interface LoanView { id: number; lender: string; borrower: string; amount: number; repay: number; days: number; dueDay: number | null; good: string | null; qty: number; status: string }
 export interface JobView { id: number; employer: string; worker: string; wage: number; daysLeft: number; work: string; status: string }
 export interface OfferView { id: number; maker: string; side: "sell" | "buy"; good: string; remaining: number; price: number; to: string | null }
-export interface Galaxy { places: Place[]; villagers: Villager[]; offers: OfferView[]; loans: LoanView[]; jobs: JobView[]; events: VillageEvent[]; running: boolean; day: number; lastId: number }
+export interface Galaxy { places: Place[]; villagers: Villager[]; offers: OfferView[]; loans: LoanView[]; jobs: JobView[]; trips: TripView[]; routes: RouteView[]; stalls: StallView[]; events: VillageEvent[]; running: boolean; day: number; lastId: number }
 export interface VillageStatus { events: number; logProtected: boolean; migrations: string[]; running: boolean; day: number; money: number }
 export type TurnResult = { spoke: true; eventId: number } | { spoke: false; reason: string };
 
@@ -49,6 +55,9 @@ export type Action =
   | { act: "hire"; to: string; wage: number; days: number; work: string }
   | { act: "take_job"; job: number }
   | { act: "child"; name: string }
+  | { act: "travel"; to: string; driver: string | null; fare: number }
+  | { act: "drive"; trip: number }
+  | { act: "market"; side: "buy" | "sell"; good: string; qty: number }
   | { act: "become"; occupation: string };
 
 export interface Deps {
@@ -152,6 +161,22 @@ export function parseAction(text: string): Action | "none" | "bad" {
     return job === null ? "bad" : { act: "take_job", job };
   }
   if (a.act === "child") return typeof a.name === "string" ? { act: "child", name: a.name } : "bad";
+  if (a.act === "travel") {
+    if (typeof a.to !== "string") return "bad";
+    if (a.driver === undefined || a.driver === null) return a.fare === undefined || a.fare === null ? { act: "travel", to: a.to.trim().toLowerCase(), driver: null, fare: 0 } : "bad";
+    const fare = a.fare === 0 ? 0 : int(a.fare);
+    if (typeof a.driver !== "string" || fare === null) return "bad";
+    return { act: "travel", to: a.to.trim().toLowerCase(), driver: a.driver.trim(), fare };
+  }
+  if (a.act === "drive") {
+    const trip = int(a.trip);
+    return trip === null ? "bad" : { act: "drive", trip };
+  }
+  if (a.act === "market") {
+    const qty = int(a.qty);
+    if ((a.side !== "buy" && a.side !== "sell") || typeof a.good !== "string" || qty === null) return "bad";
+    return { act: "market", side: a.side, good: a.good.trim().toLowerCase(), qty };
+  }
   if (a.act === "become") return typeof a.occupation === "string" ? { act: "become", occupation: a.occupation } : "bad";
   return "bad";
 }
@@ -165,7 +190,7 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     }));
 
   const villagers = (): Villager[] => {
-    const rows = sql.run("SELECT id, name, occupation, place_id, brain_id, alive, parent_id, born_day FROM villagers ORDER BY id");
+    const rows = sql.run("SELECT id, name, occupation, place_id, brain_id, alive, parent_id, born_day, home_place, on_road_to, arrive_day FROM villagers ORDER BY id");
     const day = Number(sql.run("SELECT value FROM meta WHERE key = 'day'")[0]?.value ?? 1);
     return rows.map((r) => {
       const purse = economy.purse(sql, Number(r.id));
@@ -175,6 +200,7 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         brainId: String(r.brain_id), family: family(String(r.brain_id)), alive: Number(r.alive) === 1,
         money: purse.money, tokens: purse.tokens, holdings: purse.holdings,
         parent: parent ? String(parent.name) : null, bornDay: Number(r.born_day), cv: life.cv(sql, Number(r.id), day),
+        home: String(r.home_place), onRoadTo: r.on_road_to === null ? null : String(r.on_road_to), arriveDay: r.arrive_day === null ? null : Number(r.arrive_day),
       };
     });
   };
@@ -222,6 +248,18 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     return life.liveJobs(sql).map((j) => ({ id: j.id, employer: name(j.employerId), worker: name(j.workerId), wage: j.wage, daysLeft: j.daysLeft, work: j.work, status: j.status }));
   };
 
+  const tripViews = (everyone: Villager[]): TripView[] => {
+    const name = (id: number): string => everyone.find((v) => v.id === id)?.name ?? "";
+    return travel.liveTrips(sql).map((t) => ({ id: t.id, passenger: name(t.passengerId), driver: name(t.driverId), from: t.from, to: t.to, fare: t.fare, days: t.days, arriveDay: t.arriveDay, status: t.status }));
+  };
+  // A place can be named by its id or by any word of its name ("bodija", "Mile 12", "kano").
+  const placeNamed = (words: string): string | undefined => {
+    const wanted = words.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (wanted === "") return undefined;
+    if (wanted === "home") return "village";
+    return places().find((p) => p.id === wanted || `${p.name} ${p.state}`.toLowerCase().replace(/[^a-z0-9]/g, "").includes(wanted))?.id;
+  };
+
   // The market day is over: debts fall due, wages are paid, the weather has its say,
   // old offers lapse, farms yield, and everyone eats or goes hungry.
   function closeDay(day: number, everyone: Villager[]): void {
@@ -265,6 +303,10 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         hungry: report.hungry.map(name),
       },
     });
+    const road = travel.nightOnRoad(sql, day, deps.random);
+    for (const lost of road.spoiled) append(sql, { day, actor: name(lost.id), kind: "loss", accepted: false, body: { what: "road", good: lost.good, qty: lost.qty } });
+    for (const stop of road.stopped) append(sql, { day, actor: name(stop.id), kind: "loss", accepted: false, body: { what: "checkpoint", paid: stop.paid } });
+    for (const who of road.arrived) append(sql, { day: day + 1, actor: name(who.id), kind: "arrived", body: { place: who.place } });
     setMeta("day", String(day + 1));
     setMeta("calls_today", "0");
   }
@@ -312,13 +354,39 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       } else if (action.act === "child") {
         const child = life.birth(sql, day, speaker.id, action.name, BRAINS.map((b) => b.id));
         append(sql, { day, actor: speaker.name, kind: "birth", body: { child: child.name, brain: child.brainId, place: speaker.placeId } });
-      } else {
+      } else if (action.act === "become") {
         const occupation = life.become(sql, day, speaker.id, action.occupation);
         append(sql, { day, actor: speaker.name, kind: "new_trade", body: { occupation } });
+      } else if (action.act === "travel") {
+        const to = placeNamed(action.to);
+        if (!to) throw new Refusal("no_road");
+        const driver = action.driver === null ? speaker : byName(action.driver);
+        if (!driver) throw new Refusal("bad_person");
+        const trip = travel.offerTrip(sql, day, speaker.id, { driverId: driver.id, to, fare: action.fare });
+        if (driver.id === speaker.id) {
+          // A driver on their own just goes.
+          const gone = travel.startTrip(sql, day, speaker.id, trip);
+          append(sql, { day, actor: speaker.name, kind: "left", body: { trip, with: null, from: gone.from, to: gone.to, fare: 0, roadCost: gone.km * TRAVEL.roadCostPerKm, arriveDay: gone.arriveDay } });
+        } else {
+          append(sql, { day, actor: speaker.name, kind: "trip_offer", body: { trip, to: driver.name, place: to, fare: action.fare } });
+        }
+      } else if (action.act === "drive") {
+        const gone = travel.startTrip(sql, day, speaker.id, action.trip);
+        append(sql, { day, actor: speaker.name, kind: "left", body: { trip: gone.id, with: everyone.find((v) => v.id === gone.passengerId)!.name, from: gone.from, to: gone.to, fare: gone.fare, roadCost: gone.km * TRAVEL.roadCostPerKm, arriveDay: gone.arriveDay } });
+      } else {
+        const good = sql.run("SELECT id FROM goods WHERE id = ? OR lower(name) = ?", action.good, action.good)[0];
+        if (!good) throw new Refusal("unknown_good");
+        const deal = travel.marketTrade(sql, speaker.id, action.side, String(good.id), action.qty);
+        append(sql, { day, actor: speaker.name, kind: "market", body: { side: action.side, good: String(good.id), qty: action.qty, price: deal.price, total: deal.total, place: deal.place } });
       }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       append(sql, { day, actor: speaker.name, kind: "action_refused", accepted: false, body: { act: action.act, reason: error.code } });
+      if (error.brokenBy !== null && action.act === "drive") {
+        // The passenger asked for a ride and could not pay the fare they named.
+        sql.run("UPDATE trips SET status = 'expired' WHERE id = ? AND status = 'offered'", action.trip);
+        append(sql, { day, actor: everyone.find((v) => v.id === error.brokenBy)?.name ?? "", kind: "promise_broken", accepted: false, body: { trip: action.trip, to: speaker.name, what: "fare" } });
+      }
       if (error.brokenBy !== null && action.act === "borrow") {
         // Someone offered to lend money they did not have.
         sql.run("UPDATE loans SET status = 'expired' WHERE id = ? AND status = 'offered'", action.loan);
@@ -337,8 +405,9 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     const naira = (n: number): string => "N" + n.toLocaleString("en-NG");
     const have = speaker.holdings.map((h) => `${h.qty} ${h.good}${h.locked ? ` (${h.locked} set aside for your offers)` : ""}`).join(", ") || "nothing";
     const daysLeft = Math.floor(speaker.tokens / (ECONOMY.tokensPerMeal * 0.7));
+    const here = new Set([speaker.name, ...neighbours.map((v) => v.name)]);
     const offers = offerViews(everyone)
-      .filter((o) => o.to === null || o.to === speaker.name || o.maker === speaker.name)
+      .filter((o) => here.has(o.maker) && (o.to === null || o.to === speaker.name || o.maker === speaker.name))
       .map((o) => `#${o.id} ${o.maker === speaker.name ? "you" : o.maker} ${o.side === "sell" ? "sells" : "wants to buy"} ${o.remaining} ${o.good} at ${naira(o.price)} each${o.to ? ` (for ${o.to} only)` : ""}`);
     const repute = (v: Villager): string => {
       const marks = [
@@ -360,6 +429,20 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
           ? `Job #${j.id}: ${j.employer === me ? "you offer" : j.employer + " offers"} ${j.worker === me ? "you" : j.worker} ${naira(j.wage)} a day for ${j.daysLeft} days to ${j.work}`
           : `Job #${j.id}: ${j.worker === me ? "you work for " + j.employer : j.worker + " works for you"}, ${naira(j.wage)} a day, ${j.daysLeft} days left`),
     ];
+    for (const t of tripViews(everyone).filter((t) => t.status === "offered" && (t.driver === me || t.passenger === me))) {
+      const where = places().find((p) => p.id === t.to)?.name ?? t.to;
+      dealings.push(`Trip #${t.id}: ${t.passenger === me ? "you ask " + t.driver : t.passenger + " asks you"} for a ride to ${where} (${t.days} ${t.days === 1 ? "day" : "days"}), fare ${naira(t.fare)}`);
+    }
+    const allPlaces = places();
+    const roads = travel.routesFrom(sql, speaker.placeId).map((r) => {
+      const p = allPlaces.find((x) => x.id === r.to)!;
+      return `${p.name} in ${p.state} (say "${p.id}"; ${r.days} ${r.days === 1 ? "day" : "days"}, ${r.km} km, the road costs the driver ${naira(r.km * TRAVEL.roadCostPerKm)}; known for ${p.knownFor})`;
+    });
+    const drivers = [speaker, ...neighbours].filter((v) => v.occupation.toLowerCase().includes("driver")).map((v) => (v.id === speaker.id ? "you" : v.name));
+    const stallLines = travel.stalls(sql, speaker.placeId).map((s) => `${s.good}: ${s.sellsAt ? `sells at ${naira(s.sellsAt)}` : ""}${s.sellsAt && s.buysAt ? ", " : ""}${s.buysAt ? `buys at ${naira(s.buysAt)}` : ""}`);
+    const away = speaker.placeId !== speaker.home;
+    const homeName = allPlaces.find((p) => p.id === speaker.home)?.name ?? "home";
+    const carried = speaker.holdings.reduce((sum, h) => sum + h.qty, 0);
     const notes = life.lastNotes(sql, speaker.id);
     const recent = sql
       .run("SELECT actor, body FROM events WHERE kind = 'message' ORDER BY id DESC LIMIT ?", VILLAGE.memory)
@@ -380,9 +463,11 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       {
         role: "system",
         content:
-          `You are ${speaker.name}, a ${speaker.occupation} in ${place.name}, a farming village in ${place.state} State, Nigeria. ` +
+          (away
+            ? `You are ${speaker.name}, a ${speaker.occupation} from ${homeName}, a farming village in Nigeria. You have travelled to ${place.name} in ${place.state} State, known for ${place.knownFor}. `
+            : `You are ${speaker.name}, a ${speaker.occupation} in ${place.name}, a farming village in ${place.state} State, Nigeria. `) +
           "Speak like a real villager: short, warm and practical, with a Yoruba greeting now and then. You know only what a villager would know. " +
-          `Others here: ${neighbours.map((v) => `${v.name} (${v.occupation}${repute(v)})`).join(", ")}. ` +
+          `Others here: ${neighbours.length ? neighbours.map((v) => `${v.name} (${v.occupation}${repute(v)})`).join(", ") : "nobody you know, so speak to all"}. ` +
           "You must eat 1 kg of food every night or you grow weak, and a villager with no strength left dies. " +
           "Only the village keeper moves money and goods. You may ask the keeper for one thing each turn, and the keeper refuses anything you cannot honour. " +
           'Reply with one line of JSON and nothing else: {"to": "<one name from the list, or all>", "say": "<what you say, under 200 characters>", "do": <one ask, or null>}. ' +
@@ -392,16 +477,21 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
           '{"act":"borrow","loan":2} to take a loan offered to you; {"act":"repay","loan":2}; ' +
           '{"act":"hire","to":"<name>","wage":1500,"days":3,"work":"carry yam"} to offer paid work (a paid hand adds to what a farm or pot yields); {"act":"take_job","job":1}; ' +
           '{"act":"become","occupation":"palm oil trader"} to change your trade; {"act":"child","name":"<a new name>"} to raise a child, who becomes a new villager and takes part of your strength, money and food. ' +
+          '{"act":"travel","to":"<place>","driver":"<a driver here>","fare":4000} to ask a driver for a ride (a driver alone needs only "to"); {"act":"drive","trip":1} for a driver to accept and set off at once; ' +
+          '{"act":"market","side":"buy","good":"beans","qty":20} to buy from or sell to the stalls of a far market. ' +
+          `Nobody can carry more than ${TRAVEL.load} units of goods on the road, a farm yields nothing while its owner is away, and yam spoils a little each day of travel. ` +
           'You may also add "note": "<something to remember>" for yourself.',
       },
       {
         role: "user",
         content:
-          `Day ${day}. You have ${naira(speaker.money)} and ${have}. ` +
+          `Day ${day}. You have ${naira(speaker.money)} and ${have} (${carried} units in all). ` +
           `Your strength will last about ${daysLeft} more ${daysLeft === 1 ? "day" : "days"} without food.\n` +
           `Usual prices: ${goods.map((g) => `${g.id} ${naira(Number(g.base_price))} per ${g.unit}${Number(g.food) === 1 ? "" : " (not food)"}`).join(", ")}.\n` +
           `Open offers:\n${offers.length ? offers.join("\n") : "None."}\n` +
-          (dealings.length ? `Loans and work:\n${dealings.join("\n")}\n` : "") +
+          (stallLines.length ? `Stalls in this market (the keeper's prices):\n${stallLines.join("\n")}\n` : "") +
+          `Roads from here: ${roads.length ? roads.join("; ") : "none"}. Drivers here: ${drivers.length ? drivers.join(", ") : "none"}.\n` +
+          (dealings.length ? `Loans, work and trips:\n${dealings.join("\n")}\n` : "") +
           (notes.length ? `Your notes:\n${notes.join("\n")}\n` : "") +
           (mine.length ? `${mine.join("\n")}\n` : "") +
           `Recent talk in the village:\n${recent.length ? recent.join("\n") : "Nobody has spoken yet."}\n\nIt is your turn.`,
@@ -417,7 +507,7 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     if (everyone.length === 0) return { spoke: false, reason: "nobody_alive" };
     const day = today();
     const waiting = sql
-      .run("SELECT id FROM villagers WHERE alive = 1 AND turns_today < ? ORDER BY last_turn, id", ECONOMY.turnsPerDay)
+      .run("SELECT id FROM villagers WHERE alive = 1 AND on_road_to IS NULL AND turns_today < ? ORDER BY last_turn, id", ECONOMY.turnsPerDay)
       .map((r) => everyone.find((v) => v.id === Number(r.id))!);
     if (waiting.length === 0) {
       closeDay(day, all);
@@ -462,7 +552,7 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     sql.run("UPDATE villagers SET last_turn = ?, turns_today = turns_today + 1 WHERE id = ?", now, speaker.id);
     setMeta("calls_today", String(Number(meta("calls_today") ?? 0) + 1));
     const place = places().find((p) => p.id === speaker.placeId)!;
-    const neighbours = everyone.filter((v) => v.id !== speaker.id && v.placeId === speaker.placeId);
+    const neighbours = everyone.filter((v) => v.id !== speaker.id && v.placeId === speaker.placeId && v.onRoadTo === null);
     const messages = prompt(day, speaker, place, neighbours, all);
 
     let result: ChatResult;
@@ -534,7 +624,13 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       const events = read(sql, Math.max(0, Math.floor(afterId) || 0), VILLAGE.galaxyPage);
       const everyone = villagers();
       return {
-        places: places(), villagers: everyone, offers: offerViews(everyone), loans: loanViews(everyone), jobs: jobViews(everyone), events, running: running(), day: today(),
+        places: places(), villagers: everyone, offers: offerViews(everyone), loans: loanViews(everyone), jobs: jobViews(everyone),
+        trips: tripViews(everyone),
+        routes: sql.run("SELECT a, b, km, days FROM routes ORDER BY km").map((r) => ({ a: String(r.a), b: String(r.b), km: Number(r.km), days: Number(r.days) })),
+        stalls: sql.run("SELECT place_id, good_id, sells_at, buys_at FROM place_prices ORDER BY place_id, good_id").map((r) => ({
+          place: String(r.place_id), good: String(r.good_id), sellsAt: r.sells_at === null ? null : Number(r.sells_at), buysAt: r.buys_at === null ? null : Number(r.buys_at),
+        })),
+        events, running: running(), day: today(),
         lastId: events.length ? events[events.length - 1].id : afterId,
       };
     },

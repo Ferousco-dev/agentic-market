@@ -41,6 +41,12 @@ export function alive(sql: Sql, id: number): boolean {
   return sql.run("SELECT 1 AS ok FROM villagers WHERE id = ? AND alive = 1", id).length === 1;
 }
 
+// Two people can deal only when they stand in the same place and neither is on the road.
+export function together(sql: Sql, a: number, b: number): boolean {
+  const rows = sql.run("SELECT place_id FROM villagers WHERE id IN (?, ?) AND on_road_to IS NULL", a, b);
+  return rows.length === 2 && rows[0].place_id === rows[1].place_id;
+}
+
 export function free(sql: Sql, id: number, good: string): number {
   const row = sql.run("SELECT qty - locked AS free FROM holdings WHERE villager_id = ? AND good_id = ?", id, good)[0];
   return row ? Number(row.free) : 0;
@@ -82,6 +88,7 @@ export function postOffer(
   if (!whole(ask.qty, 1, ECONOMY.maxQty)) throw new Refusal("bad_quantity");
   if (!whole(ask.price, 1, ECONOMY.maxPrice)) throw new Refusal("bad_price");
   if (ask.toId !== null && (ask.toId === makerId || !alive(sql, ask.toId))) throw new Refusal("bad_person");
+  if (ask.toId !== null && !together(sql, makerId, ask.toId)) throw new Refusal("not_here");
   return sql.atomic(() => {
     if (ask.side === "sell") {
       if (free(sql, makerId, ask.good) < ask.qty) throw new Refusal("not_enough_goods");
@@ -102,6 +109,7 @@ export function acceptOffer(sql: Sql, day: number, takerId: number, offerId: num
   const offer = toOffer(row);
   if (offer.makerId === takerId) throw new Refusal("own_offer");
   if (offer.toId !== null && offer.toId !== takerId) throw new Refusal("not_for_you");
+  if (!together(sql, offer.makerId, takerId)) throw new Refusal("not_here");
   const qty = wanted ?? offer.remaining;
   if (!whole(qty, 1, offer.remaining)) throw new Refusal("bad_quantity");
   const sellerId = offer.side === "sell" ? offer.makerId : takerId;
@@ -132,6 +140,10 @@ export function acceptOffer(sql: Sql, day: number, takerId: number, offerId: num
     );
     return { offerId: offer.id, sellerId, buyerId, good: offer.good, qty, price: offer.price };
   });
+}
+
+export function closeOffer(sql: Sql, offer: Offer): void {
+  close(sql, offer, "cancelled");
 }
 
 function close(sql: Sql, offer: Offer, status: "cancelled" | "expired"): void {
@@ -219,10 +231,11 @@ export interface NightMods {
 export function night(sql: Sql, day: number, mods: NightMods = {}): NightReport {
   return sql.atomic(() => {
     const report: NightReport = { expired: expireOffers(sql, day), produced: [], restocked: [], ate: [], hungry: [] };
-    const living = sql.run("SELECT id, occupation, produces, output_per_day, money FROM villagers WHERE alive = 1 ORDER BY id");
+    const living = sql.run("SELECT id, occupation, produces, output_per_day, money, place_id = home_place AND on_road_to IS NULL AS home FROM villagers WHERE alive = 1 ORDER BY id");
 
     for (const v of living) {
-      if (!v.produces || Number(v.output_per_day) <= 0) continue;
+      // A farm or a pot yields nothing while its owner is away.
+      if (!v.produces || Number(v.output_per_day) <= 0 || Number(v.home) !== 1) continue;
       const qty = Math.floor(Number(v.output_per_day) * (mods.yieldFactor ?? 1)) + (mods.bonus?.[Number(v.id)] ?? 0);
       if (qty <= 0) continue;
       give(sql, Number(v.id), String(v.produces), qty);
@@ -230,7 +243,7 @@ export function night(sql: Sql, day: number, mods: NightMods = {}): NightReport 
     }
 
     if (day % ECONOMY.restockEveryDays === 0) {
-      for (const v of living.filter((row) => row.occupation === "supplier")) {
+      for (const v of living.filter((row) => row.occupation === "supplier" && Number(row.home) === 1)) {
         let money = Number(sql.run("SELECT money FROM villagers WHERE id = ?", v.id)[0].money);
         for (const [good, qty] of RESTOCK) {
           const base = Number(sql.run("SELECT base_price FROM goods WHERE id = ?", good)[0].base_price);

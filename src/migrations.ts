@@ -201,6 +201,78 @@ ALTER TABLE villagers ADD COLUMN occupation_day INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE villagers ADD COLUMN last_birth_day INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    // Road distances are from research/places.md. Market prices are the May 2026 national
+    // averages moved up or down by 5 to 25 percent, cheap where a good is grown and dear
+    // where it is wanted. The spreads are a model, anchored on the reported 30 percent
+    // mark-up from Kano to Lagos. See docs/decisions/0006-travel.md.
+    name: "0006_travel",
+    sql: `
+ALTER TABLE goods ADD COLUMN spoil_pct INTEGER NOT NULL DEFAULT 0 CHECK (spoil_pct BETWEEN 0 AND 50);
+UPDATE goods SET spoil_pct = 3 WHERE id = 'yam';
+ALTER TABLE villagers ADD COLUMN home_place TEXT NOT NULL DEFAULT 'village';
+ALTER TABLE villagers ADD COLUMN on_road_to TEXT REFERENCES places (id);
+ALTER TABLE villagers ADD COLUMN arrive_day INTEGER;
+CREATE TABLE routes (
+    a TEXT NOT NULL REFERENCES places (id),
+    b TEXT NOT NULL REFERENCES places (id),
+    km INTEGER NOT NULL CHECK (km > 0),
+    days INTEGER NOT NULL CHECK (days > 0),
+    PRIMARY KEY (a, b)
+);
+INSERT INTO routes (a, b, km, days) VALUES
+    ('village', 'bodija', 100, 1),
+    ('bodija', 'mile12', 120, 1),
+    ('bodija', 'zakibiam', 750, 2),
+    ('bodija', 'dawanau', 900, 2),
+    ('mile12', 'dawanau', 1000, 3);
+CREATE TABLE place_prices (
+    place_id TEXT NOT NULL REFERENCES places (id),
+    good_id TEXT NOT NULL REFERENCES goods (id),
+    sells_at INTEGER CHECK (sells_at IS NULL OR sells_at > 0),
+    buys_at INTEGER CHECK (buys_at IS NULL OR buys_at > 0),
+    PRIMARY KEY (place_id, good_id),
+    CHECK (sells_at IS NULL OR buys_at IS NULL OR buys_at <= sells_at)
+);
+INSERT INTO place_prices (place_id, good_id, sells_at, buys_at) VALUES
+    ('bodija', 'yam', 2464, 2159),
+    ('bodija', 'rice', 2000, 1753),
+    ('bodija', 'garri', 854, 748),
+    ('bodija', 'beans', 1412, 1237),
+    ('bodija', 'maize', 857, 751),
+    ('bodija', 'palm_oil', 2517, 2205),
+    ('mile12', 'yam', NULL, 2816),
+    ('mile12', 'garri', NULL, 935),
+    ('mile12', 'palm_oil', NULL, 2637),
+    ('mile12', 'maize', NULL, 898),
+    ('mile12', 'rice', 1905, NULL),
+    ('mile12', 'beans', 1412, NULL),
+    ('zakibiam', 'yam', 1760, NULL),
+    ('zakibiam', 'garri', NULL, 894),
+    ('zakibiam', 'rice', NULL, 2000),
+    ('zakibiam', 'palm_oil', NULL, 2757),
+    ('dawanau', 'beans', 1009, NULL),
+    ('dawanau', 'maize', 612, NULL),
+    ('dawanau', 'rice', 1714, NULL),
+    ('dawanau', 'palm_oil', NULL, 2996),
+    ('dawanau', 'yam', NULL, 2699),
+    ('dawanau', 'garri', NULL, 894);
+CREATE TABLE trips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    passenger_id INTEGER NOT NULL REFERENCES villagers (id),
+    driver_id INTEGER NOT NULL REFERENCES villagers (id),
+    from_place TEXT NOT NULL REFERENCES places (id),
+    to_place TEXT NOT NULL REFERENCES places (id),
+    fare INTEGER NOT NULL CHECK (fare >= 0),
+    km INTEGER NOT NULL CHECK (km > 0),
+    days INTEGER NOT NULL CHECK (days > 0),
+    arrive_day INTEGER,
+    status TEXT NOT NULL DEFAULT 'offered' CHECK (status IN ('offered', 'on_road', 'done', 'expired', 'void'))
+);
+CREATE INDEX trips_status ON trips (status);
+`,
+  },
 ];
 
 export function migrate(

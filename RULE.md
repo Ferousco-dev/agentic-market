@@ -154,6 +154,10 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **VIL-22** A reputation is counted from the keeper's records. No villager can write or edit their own.
 - **VIL-23** Text a villager chooses (a name, a trade, a task) must be plain letters, short, and checked before it is stored.
 - **VIL-24** Luck (weather, pests, road trouble) is rolled by the keeper's code. No villager can ask for it or see it coming.
+- **VIL-25** People deal only with someone in the same place. On the road a villager takes no turns and can trade with nobody.
+- **VIL-26** No trip without a driver who agreed to it. The driver pays the road, the passenger pays the fare, and both are taken before anyone moves.
+- **VIL-27** Far markets trade only at the keeper's prices, and a market never buys a good for more than it sells it. Money in and out of them is counted in `outside_money`.
+- **VIL-28** Leaving a place ends the traveller's open offers and jobs. A farm yields nothing while its owner is away.
 
 ## Stack (project rules)
 

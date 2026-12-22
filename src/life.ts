@@ -2,7 +2,7 @@
 // changing trade, private notes, and what the village knows about each person.
 // Like the ledger, every function checks first and then changes all or nothing.
 
-import { alive, estate, free, give, purse, Refusal, whole } from "./economy.ts";
+import { alive, estate, free, give, purse, Refusal, together, whole } from "./economy.ts";
 import type { Sql } from "./sql.ts";
 
 export const LIFE = {
@@ -64,6 +64,7 @@ export function offerLoan(
 ): number {
   if (!alive(sql, lenderId)) throw new Refusal("not_alive");
   if (terms.toId === lenderId || !alive(sql, terms.toId)) throw new Refusal("bad_person");
+  if (!together(sql, lenderId, terms.toId)) throw new Refusal("not_here");
   if (!whole(terms.amount, 1, LIFE.maxLoan)) throw new Refusal("bad_amount");
   if (!whole(terms.repay, terms.amount, terms.amount * LIFE.maxInterestTimes)) throw new Refusal("bad_repayment");
   if (!whole(terms.days, 1, LIFE.maxLoanDays)) throw new Refusal("bad_days");
@@ -84,6 +85,7 @@ export function takeLoan(sql: Sql, day: number, borrowerId: number, loanId: numb
   if (!row) throw new Refusal("no_such_loan");
   const loan = toLoan(row);
   if (loan.borrowerId !== borrowerId) throw new Refusal("not_for_you");
+  if (alive(sql, loan.lenderId) && !together(sql, loan.lenderId, borrowerId)) throw new Refusal("not_here");
   return sql.atomic(() => {
     if (loan.good !== null && free(sql, borrowerId, loan.good) < loan.qty) throw new Refusal("not_enough_goods");
     if (!alive(sql, loan.lenderId) || money(sql, loan.lenderId) < loan.principal) throw new Refusal("lender_cannot_pay", loan.lenderId);
@@ -151,6 +153,7 @@ export function liveJobs(sql: Sql): Job[] {
 export function offerJob(sql: Sql, day: number, employerId: number, terms: { toId: number; wage: number; days: number; work: string }): number {
   if (!alive(sql, employerId)) throw new Refusal("not_alive");
   if (terms.toId === employerId || !alive(sql, terms.toId)) throw new Refusal("bad_person");
+  if (!together(sql, employerId, terms.toId)) throw new Refusal("not_here");
   if (!whole(terms.wage, 1, LIFE.maxWage)) throw new Refusal("bad_wage");
   if (!whole(terms.days, 1, LIFE.maxJobDays)) throw new Refusal("bad_days");
   const work = terms.work.trim();
@@ -169,6 +172,7 @@ export function takeJob(sql: Sql, workerId: number, jobId: number): Job {
   const job = toJob(row);
   if (job.workerId !== workerId) throw new Refusal("not_for_you");
   if (!alive(sql, job.employerId)) throw new Refusal("no_such_job");
+  if (!together(sql, job.employerId, workerId)) throw new Refusal("not_here");
   if (sql.run("SELECT 1 AS ok FROM jobs WHERE worker_id = ? AND status = 'active'", workerId).length > 0) throw new Refusal("already_working");
   sql.run("UPDATE jobs SET status = 'active' WHERE id = ?", job.id);
   return { ...job, status: "active" };
@@ -296,6 +300,7 @@ export function death(sql: Sql, id: number, day: number): { heirs: number[]; sei
       }
     }
     sql.run("UPDATE jobs SET status = 'void' WHERE status IN ('offered', 'active') AND (employer_id = ? OR worker_id = ?)", id, id);
+    sql.run("UPDATE trips SET status = 'void' WHERE status = 'offered' AND (passenger_id = ? OR driver_id = ?)", id, id);
     return { heirs: estate(sql, id, day).heirs, seized };
   });
 }

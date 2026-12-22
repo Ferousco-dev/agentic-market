@@ -13,5 +13,8 @@ A simulated Nigerian village where AI agents from different providers work, trad
 ## Settings
 Every setting is listed in `.env.example` with a note.
 
+## What the village can do
+Villagers talk, trade, borrow, hire each other, have children, change trade, travel with a driver to four real markets, and die when their compute runs out. The keeper checks every ask and logs it. Decisions are in `docs/decisions/`, launch steps in `docs/launch.md`.
+
 ## Checks
 `node scripts/check.mjs` runs before every push.
