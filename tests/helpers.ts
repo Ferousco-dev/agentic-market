@@ -1,0 +1,44 @@
+import { DatabaseSync } from "node:sqlite";
+import type { ChatResult } from "../src/ai.ts";
+import { makeKeeper } from "../src/keeper.ts";
+import type { Keeper } from "../src/keeper.ts";
+import { migrate } from "../src/migrations.ts";
+import type { Row, Sql } from "../src/sql.ts";
+
+export function memorySql(): { sql: Sql; close: () => void } {
+  const db = new DatabaseSync(":memory:");
+  const sql: Sql = {
+    run: (query, ...params) => db.prepare(query).all(...(params as never[])) as Row[],
+    script: (statements) => db.exec(statements),
+  };
+  return { sql, close: () => db.close() };
+}
+
+export interface TestVillage {
+  sql: Sql;
+  keeper: Keeper;
+  clock: { now: number };
+  calls: Array<{ brain: string; prompt: string }>;
+  replies: ChatResult[];
+}
+
+export function speech(to: string, say: string): ChatResult {
+  return { ok: true, text: JSON.stringify({ to, say }), inputTokens: 100, outputTokens: 20 };
+}
+
+// A whole village in memory, with a fake model that answers from a queue.
+export function testVillage(): TestVillage {
+  const { sql } = memorySql();
+  migrate(sql);
+  const clock = { now: Date.UTC(2026, 11, 22, 9, 0, 0) };
+  const calls: TestVillage["calls"] = [];
+  const replies: ChatResult[] = [];
+  const keeper = makeKeeper(sql, {
+    now: () => clock.now,
+    chat: async (brain, messages) => {
+      calls.push({ brain: brain.id, prompt: messages.map((m) => m.content).join("\n") });
+      return replies.shift() ?? speech("all", "E kaaro o");
+    },
+  });
+  return { sql, keeper, clock, calls, replies };
+}

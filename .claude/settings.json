@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/check.py\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/check.mjs\"",
             "timeout": 60
           }
         ]

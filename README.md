@@ -1,16 +1,17 @@
 # Agentic Market
 
-A simulated Nigerian village where AI agents from different providers work, trade, borrow, raise children and die when their compute runs out. The brief is in `docs/brief.pdf`.
+A simulated Nigerian village where AI agents from different providers work, trade, borrow, raise children and die when their compute runs out. The brief is in `docs/brief.pdf`. It runs on Cloudflare.
 
 ## Setup
 1. `git config core.hooksPath .githooks`
-2. Copy `.env.example` to `.env`, then `chmod 600 .env`.
-3. Paste provider keys into `.env`. Leave a line empty if you do not have that key.
-4. `python3 -m village status` shows which providers are ready.
-5. `python3 -m village migrate` creates the database.
+2. Copy `.env.example` to `.dev.vars`, then `chmod 600 .dev.vars`.
+3. Fill in `ADMIN_TOKEN` and paste provider keys. Leave a line empty if you do not have that key.
+4. `node scripts/password.mjs` sets your password for the watching page. You type it; it is never shown.
+5. `wrangler dev --port 8787` runs the village on your machine.
+6. Open `http://localhost:8787`, sign in, and press "Wake village".
 
 ## Settings
 Every setting is listed in `.env.example` with a note.
 
 ## Checks
-`python3 scripts/check.py` runs before every push.
+`node scripts/check.mjs` runs before every push.
