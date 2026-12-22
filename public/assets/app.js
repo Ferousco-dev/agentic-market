@@ -22,7 +22,7 @@ const DEPTHS = [[0.3, "Country"], [1.3, "Village"], [3, "Villagers"], [Infinity,
 
 const state = {
   places: [], villagers: [], events: [], links: new Map(), pulses: [], stumbles: [],
-  families: [], lastId: 0, running: false, selected: null,
+  families: [], lastId: 0, running: false, selected: null, day: 1, routes: [], trips: [], stalls: [],
   cam: { x: 0, y: 0, scale: 1.1 }, width: 0, height: 0, started: performance.now(),
 };
 
@@ -39,13 +39,36 @@ function seconds() {
   return still ? 0 : (performance.now() - state.started) / 1000;
 }
 
+function sunOf(placeId) {
+  return placePosition(Math.max(0, state.places.findIndex((p) => p.id === placeId)));
+}
+
 function villagerPosition(villager) {
-  const placeIndex = state.places.findIndex((p) => p.id === villager.placeId);
-  const sun = placePosition(Math.max(0, placeIndex));
-  const neighbours = state.villagers.filter((v) => v.placeId === villager.placeId);
+  const sun = sunOf(villager.placeId);
+  if (villager.onRoadTo) {
+    // On the road: somewhere along the straight line between the two places.
+    const there = sunOf(villager.onRoadTo);
+    const trip = state.trips.find((t) => t.status === "on_road" && (t.passenger === villager.name || t.driver === villager.name));
+    const days = trip?.days ?? 1;
+    const start = (villager.arriveDay ?? state.day + 1) - days;
+    // Travellers on one road are spread along it so their names do not sit on each other.
+    const fellows = state.villagers.filter((v) => v.onRoadTo === villager.onRoadTo && v.placeId === villager.placeId);
+    const spread = (fellows.findIndex((v) => v.id === villager.id) - (fellows.length - 1) / 2) * 0.16;
+    const done = Math.min(0.9, Math.max(0.1, (state.day - start + 0.5) / days + spread));
+    const length = Math.hypot(there.x - sun.x, there.y - sun.y) || 1;
+    const side = (villager.id % 2 === 0 ? 1 : -1) * 16;
+    return {
+      x: sun.x + (there.x - sun.x) * done + (-(there.y - sun.y) / length) * side,
+      y: sun.y + (there.y - sun.y) * done + ((there.x - sun.x) / length) * side,
+      orbit: 0, sun,
+    };
+  }
+  // Four rings around each place. Everyone on a ring moves at the same pace, so nobody collides.
+  const neighbours = state.villagers.filter((v) => v.placeId === villager.placeId && !v.onRoadTo);
   const slot = neighbours.findIndex((v) => v.id === villager.id);
-  const orbit = 120 + 46 * slot;
-  const angle = slot * 1.9 + seconds() * (0.035 / (1 + slot * 0.35));
+  const ring = slot % 4;
+  const orbit = 120 + 50 * ring;
+  const angle = slot * 2.4 + seconds() * (0.035 / (1 + ring * 0.35));
   return { x: sun.x + Math.cos(angle) * orbit, y: sun.y + Math.sin(angle) * orbit, orbit, sun };
 }
 
@@ -113,7 +136,19 @@ function take(event, fresh) {
     }
     link.messages.push(event);
     if (fresh && !still) state.pulses.push({ link, from: event.actor, text: event.body.text, born: performance.now() });
-  } else if (fresh && !still) {
+  } else if (parties(event)) {
+    // Goods, money and work travel along the line between two people, and stay in it like talk.
+    const [from, to] = parties(event);
+    const key = linkKey(from, to);
+    let link = state.links.get(key);
+    if (!link) {
+      link = { key, a: from, b: to, place: "village", messages: [] };
+      state.links.set(key, link);
+    }
+    const words = describe(event).text;
+    link.messages.push({ ...event, actor: from, body: { ...event.body, to, text: words } });
+    if (fresh && !still) state.pulses.push({ link, from, text: words, born: performance.now() });
+  } else if (fresh && !still && (event.accepted === false || event.kind === "death")) {
     state.stumbles.push({ name: event.actor, born: performance.now() });
   }
 }
@@ -132,6 +167,10 @@ async function load() {
     state.places = data.places;
     state.villagers = data.villagers;
     state.running = data.running;
+    state.day = data.day;
+    state.routes = data.routes;
+    state.trips = data.trips;
+    state.stalls = data.stalls;
     for (const event of data.events) take(event, !first);
     state.lastId = data.lastId;
     more = data.events.length >= 500;
@@ -184,19 +223,42 @@ function drawSky() {
 }
 
 function drawRoads() {
-  if (state.places.length < 2) return;
-  const home = toScreen(placePosition(0));
-  ctx.strokeStyle = C.ridge;
   ctx.lineWidth = 1;
-  ctx.setLineDash([3, 7]);
-  state.places.forEach((place, index) => {
-    if (index === 0) return;
-    const there = toScreen(placePosition(index));
+  for (const route of state.routes) {
+    const from = toScreen(sunOf(route.a));
+    const to = toScreen(sunOf(route.b));
+    const busy = state.villagers.some((v) => v.onRoadTo && [route.a, route.b].includes(v.placeId) && [route.a, route.b].includes(v.onRoadTo));
+    ctx.strokeStyle = busy ? C.dust : C.ridge;
+    ctx.setLineDash([3, 7]);
     ctx.beginPath();
-    ctx.moveTo(home.x, home.y);
-    ctx.lineTo(there.x, there.y);
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
     ctx.stroke();
-  });
+    ctx.setLineDash([]);
+    if (state.cam.scale < 0.6 && Math.hypot(to.x - from.x, to.y - from.y) > 160) {
+      text(`${route.days} ${route.days === 1 ? "day" : "days"} · ${route.km} km`, (from.x + to.x) / 2, (from.y + to.y) / 2 - 8, 11, C.dust, 500, "center");
+    }
+  }
+}
+
+// A thin green thread ties a child to its parent.
+function drawFamilies() {
+  if (state.cam.scale < 0.4) return;
+  ctx.strokeStyle = C.leaf;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 5]);
+  for (const child of state.villagers) {
+    const parent = child.parent && state.villagers.find((v) => v.name === child.parent);
+    if (!parent) continue;
+    const a = toScreen(villagerPosition(parent));
+    const b = toScreen(villagerPosition(child));
+    ctx.globalAlpha = child.alive && parent.alive ? 0.7 : 0.25;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
   ctx.setLineDash([]);
 }
 
@@ -204,7 +266,7 @@ function drawPlaces() {
   const scale = state.cam.scale;
   state.places.forEach((place, index) => {
     const at = toScreen(placePosition(index));
-    const lived = state.villagers.some((v) => v.placeId === place.id);
+    const lived = state.villagers.some((v) => v.placeId === place.id && v.alive && !v.onRoadTo);
     const radius = Math.max(4, 22 * Math.min(scale, 2.2));
     ctx.beginPath();
     ctx.arc(at.x, at.y, radius, 0, Math.PI * 2);
@@ -217,6 +279,16 @@ function drawPlaces() {
     text(place.name, at.x, at.y + radius + size + 4, size, C.cream, 700, "center");
     text(`${place.state} · ${place.zone}`, at.x, at.y + radius + size * 2 + 8, 12, C.dust, 500, "center");
     if (scale > 1.6) text("Known for " + place.knownFor, at.x, at.y + radius + size * 2 + 26, 12, C.dust, 400, "center");
+    const here = state.stalls.filter((s) => s.place === place.id);
+    if (here.length && scale > 0.12) {
+      const sells = here.filter((s) => s.sellsAt).map((s) => `${s.good.replace("_", " ")} ${naira(s.sellsAt)}`).join(" · ");
+      const buys = here.filter((s) => s.buysAt).map((s) => `${s.good.replace("_", " ")} ${naira(s.buysAt)}`).join(" · ");
+      const top = at.y + radius + size * 2 + (scale > 1.6 ? 44 : 26);
+      if (scale > 0.6) {
+        if (sells) text("Sells " + sells, at.x, top, 11, C.leaf, 500, "center");
+        if (buys) text("Buys " + buys, at.x, top + 16, 11, C.clay, 500, "center");
+      }
+    }
   });
 }
 
@@ -224,8 +296,12 @@ function drawOrbits() {
   if (state.cam.scale < 0.4) return;
   ctx.strokeStyle = C.ridge;
   ctx.lineWidth = 1;
+  const drawn = new Set();
   for (const villager of state.villagers) {
     const p = villagerPosition(villager);
+    const key = villager.placeId + ":" + p.orbit;
+    if (p.orbit === 0 || drawn.has(key)) continue;
+    drawn.add(key);
     const sun = toScreen(p.sun);
     ctx.beginPath();
     ctx.arc(sun.x, sun.y, p.orbit * state.cam.scale, 0, Math.PI * 2);
@@ -297,12 +373,31 @@ function drawVillagers() {
     ctx.arc(at.x, at.y, radius, 0, Math.PI * 2);
     ctx.fillStyle = villager.alive ? tint : C.night;
     ctx.fill();
-    ctx.strokeStyle = chosen ? C.cream : tint;
+    ctx.strokeStyle = chosen ? C.cream : villager.alive ? tint : C.dust;
     ctx.lineWidth = chosen ? 3 : 1.5;
     ctx.stroke();
-    if (scale > 0.5) text(villager.name, at.x, at.y - radius - 8, 13, C.cream, 700, "center");
-    if (scale > 1.6) text(villager.occupation, at.x, at.y + radius + 16, 12, C.dust, 500, "center");
-    if (scale > 2.5) text(`thinks with ${villager.family}${villager.alive ? "" : " · gone"}`, at.x, at.y + radius + 32, 12, C.dust, 400, "center");
+    // Strength: a thin arc that empties as compute runs down.
+    if (villager.alive && scale > 0.7) {
+      const share = Math.min(1, villager.tokens / 40000);
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, radius + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * share);
+      ctx.strokeStyle = share < 0.25 ? C.palm : C.dust;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    const near = scale > 0.5 || villager.onRoadTo;
+    if (near) text(villager.name, at.x, at.y - radius - 10, 13, villager.alive ? C.cream : C.dust, 700, "center");
+    if (villager.onRoadTo) {
+      const there = state.places.find((p) => p.id === villager.onRoadTo);
+      if (scale > 0.5) text(`on the road to ${there ? there.name : villager.onRoadTo}`, at.x, at.y + radius + 16, 11, C.dust, 500, "center");
+      continue;
+    }
+    if (scale > 1.6) text(villager.alive ? villager.occupation : "gone", at.x, at.y + radius + 18, 12, C.dust, 500, "center");
+    if (scale > 2.5 && villager.alive) {
+      const goods = villager.holdings.map((h) => `${h.qty} ${h.good.replace("_", " ")}`).join(", ");
+      text(`${naira(villager.money)}${goods ? " · " + goods : ""}`, at.x, at.y + radius + 34, 12, C.cream, 500, "center");
+      text(`thinks with ${villager.family}`, at.x, at.y + radius + 50, 12, C.dust, 400, "center");
+    }
   }
 }
 
@@ -342,6 +437,7 @@ function frame(now) {
   drawSky();
   drawRoads();
   drawOrbits();
+  drawFamilies();
   drawLinks();
   drawPlaces();
   drawVillagers();
@@ -359,7 +455,8 @@ function notice(message) {
 function renderChrome() {
   const alive = state.villagers.filter((v) => v.alive).length;
   const said = state.events.filter((e) => e.kind === "message").length;
-  el("counts").textContent = `${alive} ${alive === 1 ? "villager" : "villagers"} · ${said} ${said === 1 ? "message" : "messages"}`;
+  const trades = state.events.filter((e) => e.kind === "trade").length;
+  el("counts").textContent = `Day ${state.day ?? 1} · ${alive} ${alive === 1 ? "villager" : "villagers"} · ${said} ${said === 1 ? "message" : "messages"} · ${trades} ${trades === 1 ? "trade" : "trades"}`;
   el("run").textContent = state.running ? "Rest village" : "Wake village";
   el("run").setAttribute("aria-pressed", String(state.running));
   el("depth").textContent = DEPTHS.find(([limit]) => state.cam.scale < limit)[1];
@@ -370,7 +467,162 @@ const QUIET_REASONS = {
   provider_down: "could not think: the model was down",
   out_of_tokens: "could not think: out of compute",
   bad_shape: "said something the keeper could not accept",
+  timeout: "could not think: the model took too long",
+  bad_reply: "could not think: the model sent nothing usable",
+  unreachable: "could not think: the model could not be reached",
+  provider_error: "could not think: the model had a fault",
+  key_refused: "could not think: the model refused our key",
+  no_brain: "has no model to think with",
 };
+
+const REFUSALS = {
+  not_enough_goods: "they do not have the goods",
+  not_enough_money: "they do not have the money",
+  buyer_cannot_pay: "the buyer could not pay",
+  no_such_offer: "that offer is gone",
+  own_offer: "it was their own offer",
+  not_for_you: "that offer was for someone else",
+  not_your_offer: "the offer was not theirs",
+  no_such_loan: "that loan is gone",
+  not_your_loan: "the loan was not theirs",
+  lender_cannot_pay: "the lender did not have the money",
+  bad_amount: "the amount made no sense",
+  bad_repayment: "the repayment was unfair or made no sense",
+  bad_days: "the number of days made no sense",
+  no_such_job: "that job is gone",
+  already_working: "they already have a job",
+  bad_wage: "the wage made no sense",
+  bad_words: "the words were not plain",
+  bad_name: "the name was not a plain name",
+  name_taken: "someone already has that name",
+  village_full: "the village is full",
+  too_young: "they are too young",
+  too_soon: "it is too soon",
+  too_weak: "they are too weak",
+  not_enough_food: "they do not have the food",
+  not_alive: "they have died",
+  not_here: "the other person is not here",
+  on_the_road: "they are on the road",
+  not_a_driver: "that person is not a driver",
+  driver_not_here: "the driver is not here",
+  no_road: "no road goes there from here",
+  bad_fare: "the fare made no sense",
+  no_such_trip: "that ride is gone",
+  passenger_cannot_pay: "the passenger could not pay",
+  too_much_load: "the load was too heavy for the road",
+  not_sold_here: "this market does not deal in that",
+  unknown_good: "nobody here trades that",
+  bad_person: "there is no such person here",
+  bad_quantity: "the amount made no sense",
+  bad_price: "the price made no sense",
+  bad_shape: "the keeper could not read it",
+};
+
+function placeName(id) {
+  return state.places.find((p) => p.id === id)?.name ?? id;
+}
+
+function naira(amount) {
+  return "N" + Number(amount).toLocaleString("en-NG");
+}
+
+function involves(event, name) {
+  const body = event.body;
+  return [event.actor, body.to, body.seller, body.buyer, body.lender, body.employer, body.child].includes(name);
+}
+
+// Who something passed between, giver first. Null when it was not between two people.
+function parties(event) {
+  const body = event.body;
+  switch (event.kind) {
+    case "trade": return [body.seller, body.buyer];
+    case "loan": return [body.lender, event.actor];
+    case "repaid": return [event.actor, body.lender];
+    case "default": return body.qty ? [event.actor, body.lender] : null;
+    case "hired": return [event.actor, body.employer];
+    case "wage": return [event.actor, body.to];
+    case "birth": return [event.actor, body.child];
+    case "left": return body.with ? [body.with, event.actor] : null;
+    default: return null;
+  }
+}
+
+// One plain line for everything that is not talk.
+function describe(event) {
+  const body = event.body;
+  switch (event.kind) {
+    case "offer":
+      return { tone: "deal", who: event.actor, text: `${body.side === "sell" ? "offers" : "wants to buy"} ${body.qty} ${body.good} at ${naira(body.price)} each${body.to === "all" ? "" : `, for ${body.to} only`}` };
+    case "trade":
+      return { tone: "deal", who: `${body.seller} to ${body.buyer}`, text: `sold ${body.qty} ${body.good} for ${naira(body.total)}` };
+    case "offer_cancelled":
+      return { tone: "keeper", who: event.actor, text: "withdrew an offer" };
+    case "action_refused":
+      return { tone: "quiet", who: event.actor, text: `asked the keeper and was refused: ${REFUSALS[body.reason] ?? "it broke a rule"}` };
+    case "promise_broken":
+      if (body.what === "fare") return { tone: "quiet", who: event.actor, text: `asked ${body.to} for a ride and could not pay the fare` };
+      if (body.what === "loan") return { tone: "quiet", who: event.actor, text: `offered ${body.to} a loan and did not have the money` };
+      if (body.what === "wage") return { tone: "quiet", who: event.actor, text: `could not pay ${body.to}'s wage, and lost the worker` };
+      return { tone: "quiet", who: event.actor, text: `promised to buy from ${body.to} and could not pay` };
+    case "loan_offer":
+      return { tone: "deal", who: event.actor, text: `offers ${body.to} a loan of ${naira(body.amount)}, to repay ${naira(body.repay)} in ${body.days} ${body.days === 1 ? "day" : "days"}${body.good ? `, against ${body.qty} ${body.good}` : ""}` };
+    case "loan":
+      return { tone: "deal", who: `${body.lender} to ${event.actor}`, text: `lent ${naira(body.amount)}, due back as ${naira(body.repay)} by night ${body.dueDay}` };
+    case "repaid":
+      return { tone: "deal", who: `${event.actor} to ${body.lender}`, text: `repaid a loan with ${naira(body.amount)}` };
+    case "default":
+      return { tone: "quiet", who: event.actor, text: `did not repay ${body.lender}${body.qty ? `, who keeps the ${body.qty} ${body.good} pledged` : ""}` };
+    case "job_offer":
+      return { tone: "deal", who: event.actor, text: `offers ${body.to} work: ${body.work}, ${naira(body.wage)} a day for ${body.days} ${body.days === 1 ? "day" : "days"}` };
+    case "hired":
+      return { tone: "deal", who: event.actor, text: `now works for ${body.employer}: ${body.work}` };
+    case "wage":
+      return { tone: "deal", who: `${event.actor} to ${body.to}`, text: `paid a wage of ${naira(body.wage)}` };
+    case "birth":
+      return { tone: "deal", who: event.actor, text: `has a child, ${body.child}` };
+    case "new_trade":
+      return { tone: "keeper", who: event.actor, text: `is now a ${body.occupation}` };
+    case "weather":
+      return { tone: "keeper", who: `Day ${event.day}`, text: body.what === "poor_rain" ? "poor rain: farms yield half" : "good rain: farms yield more" };
+    case "loss":
+      if (body.what === "checkpoint") return { tone: "quiet", who: event.actor, text: `paid ${naira(body.paid)} at a checkpoint on the road` };
+      if (body.what === "road") return { tone: "quiet", who: event.actor, text: `lost ${body.qty} ${body.good} that spoiled on the road` };
+      return { tone: "quiet", who: event.actor, text: `lost ${body.qty} ${body.good} to rats` };
+    case "trip_offer":
+      return { tone: "deal", who: event.actor, text: `asks ${body.to} for a ride to ${placeName(body.place)}, fare ${naira(body.fare)}` };
+    case "left":
+      return { tone: "deal", who: body.with ? `${body.with} with ${event.actor}` : event.actor, text: `set off for ${placeName(body.to)}${body.with ? `, fare ${naira(body.fare)}` : ""}. The road cost ${naira(body.roadCost)}` };
+    case "arrived":
+      return { tone: "keeper", who: event.actor, text: `reached ${placeName(body.place)}` };
+    case "market":
+      return { tone: "deal", who: event.actor, text: `${body.side === "buy" ? "bought" : "sold"} ${body.qty} ${body.good} at ${placeName(body.place)} for ${naira(body.total)}` };
+    case "missed_day":
+      return { tone: "quiet", who: event.actor, text: "missed the day: the model was resting" };
+    case "death":
+      return { tone: "quiet", who: event.actor, text: "has died, with no strength left" };
+    case "night": {
+      const hungry = body.hungry ?? [];
+      return { tone: "keeper", who: `Night ${event.day}`, text: `${(body.ate ?? []).length} ate${hungry.length ? `. ${hungry.join(", ")} went hungry` : ""}` };
+    }
+    default:
+      return { tone: "quiet", who: event.actor, text: QUIET_REASONS[body.reason] ?? "stayed quiet" };
+  }
+}
+
+function belongings(villager) {
+  const cv = villager.cv;
+  const record = [
+    cv.trades ? `${cv.trades} ${cv.trades === 1 ? "trade" : "trades"}` : "", cv.loansRepaid ? `repaid ${cv.loansRepaid}` : "",
+    cv.loansDefaulted ? `defaulted on ${cv.loansDefaulted}` : "", cv.promisesBroken ? `broke ${cv.promisesBroken} ${cv.promisesBroken === 1 ? "promise" : "promises"}` : "",
+    cv.jobsDone ? `finished ${cv.jobsDone} ${cv.jobsDone === 1 ? "job" : "jobs"}` : "", cv.children ? `${cv.children} ${cv.children === 1 ? "child" : "children"}` : "",
+  ].filter(Boolean).join(", ");
+  const story = `${villager.parent ? `Child of ${villager.parent}. ` : ""}${cv.age} ${cv.age === 1 ? "day" : "days"} old${record ? `: ${record}` : ""}.`;
+  if (!villager.alive) return `Has died. ${story}`;
+  const where = villager.onRoadTo ? ` On the road to ${placeName(villager.onRoadTo)}.` : villager.placeId !== villager.home ? ` Now at ${placeName(villager.placeId)}.` : "";
+  const goods = villager.holdings.map((h) => `${h.qty} ${h.good.replace("_", " ")}`).join(", ");
+  const days = Math.floor(villager.tokens / 4200);
+  return `${story} Has ${naira(villager.money)}${goods ? ` and ${goods}` : ""}. Strength for about ${days} ${days === 1 ? "day" : "days"} without food.${where}`;
+}
 
 function renderTalk() {
   const list = el("talk-list");
@@ -379,8 +631,8 @@ function renderTalk() {
   let about = "";
   if (selected?.type === "villager") {
     const villager = state.villagers.find((v) => v.id === selected.id);
-    events = events.filter((e) => e.actor === villager.name || e.body.to === villager.name);
-    about = `${villager.name}, ${villager.occupation}. Thinks with ${villager.family}.`;
+    events = events.filter((e) => involves(e, villager.name));
+    about = `${villager.name}, ${villager.occupation}. Thinks with ${villager.family}. ${belongings(villager)}`;
   } else if (selected?.type === "link") {
     const link = state.links.get(selected.key);
     events = link.messages;
@@ -398,9 +650,10 @@ function renderTalk() {
         who.textContent = `${event.actor} to ${event.body.to === "all" ? "everyone" : event.body.to}`;
         item.append(who, event.body.text);
       } else {
-        item.className = "quiet";
-        who.textContent = event.actor;
-        item.append(who, QUIET_REASONS[event.body.reason] ?? "stayed quiet");
+        const line = describe(event);
+        item.className = line.tone;
+        who.textContent = line.who;
+        item.append(who, line.text);
       }
       return item;
     }),

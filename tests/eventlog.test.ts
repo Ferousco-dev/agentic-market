@@ -56,3 +56,23 @@ test("the keeper can tell when the log is not protected", () => {
   assert.equal(logIsProtected(protectedDb.sql), true);
   protectedDb.close();
 });
+
+test("a migration that fails halfway leaves nothing behind and can be tried again", () => {
+  const { sql } = memorySql();
+  const broken = [{ name: "0001_broken", sql: "CREATE TABLE half (id INTEGER); INSERT INTO missing_table VALUES (1);" }];
+  assert.throws(() => migrate(sql, broken));
+  assert.equal(sql.run("SELECT name FROM sqlite_master WHERE name = 'half'").length, 0);
+  assert.equal(sql.run("SELECT name FROM schema_migrations").length, 0);
+  assert.deepEqual(migrate(sql, [{ name: "0001_broken", sql: "CREATE TABLE half (id INTEGER);" }]), ["0001_broken"]);
+});
+
+// Cloudflare's database allows far fewer joined SELECTs in one statement than Node's does,
+// so a migration can pass every test here and still fail on the real thing.
+test("no migration joins more SELECTs than Cloudflare allows", () => {
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.sql.split(";")) {
+      const joins = statement.match(/\b(UNION|INTERSECT|EXCEPT)\b/gi)?.length ?? 0;
+      assert.ok(joins <= 4, `${migration.name} joins ${joins + 1} SELECTs in one statement`);
+    }
+  }
+});

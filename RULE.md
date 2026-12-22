@@ -148,6 +148,16 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **VIL-16** The page shows the truth. A villager whose model was busy, or whose words the keeper refused, is shown as quiet with the reason. Never fill a gap with made-up talk.
 - **VIL-17** A busy model quiets only the villagers who think with it. The rest of the village carries on.
 - **VIL-18** A villager's words reach the page as text only. The page never turns them into markup or code.
+- **VIL-19** Money is conserved. No code path creates or destroys naira. Money that leaves the village is counted, and a test checks the total after every kind of change.
+- **VIL-20** Every change to money or goods is all-or-nothing (`sql.atomic`), and so is every migration.
+- **VIL-21** The dead stay dead. A dead villager cannot speak, trade, eat or receive, and their open offers end with them.
+- **VIL-22** A reputation is counted from the keeper's records. No villager can write or edit their own.
+- **VIL-23** Text a villager chooses (a name, a trade, a task) must be plain letters, short, and checked before it is stored.
+- **VIL-24** Luck (weather, pests, road trouble) is rolled by the keeper's code. No villager can ask for it or see it coming.
+- **VIL-25** People deal only with someone in the same place. On the road a villager takes no turns and can trade with nobody.
+- **VIL-26** No trip without a driver who agreed to it. The driver pays the road, the passenger pays the fare, and both are taken before anyone moves.
+- **VIL-27** Far markets trade only at the keeper's prices, and a market never buys a good for more than it sells it. Money in and out of them is counted in `outside_money`.
+- **VIL-28** Leaving a place ends the traveller's open offers and jobs. A farm yields nothing while its owner is away.
 
 ## Stack (project rules)
 
@@ -159,5 +169,6 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **STACK-6** Everything runs on Cloudflare: one Worker in TypeScript, and one Durable Object per village as the keeper, with its own SQLite storage. See `docs/decisions/0002-cloudflare.md`.
 - **STACK-7** Logic that can be tested without Cloudflare stays in modules that do not import `cloudflare:workers`, so Node can test it. Only `src/village.ts` and `src/index.ts` touch the platform.
 - **STACK-8** The keeper refuses to start unless the database itself blocks edits and deletes of log rows.
+- **STACK-11** Cloudflare's database is stricter than Node's. Never join more than five SELECTs in one statement, and run every migration on `wrangler dev` before it is called done.
 - **STACK-10** Page files live in `public/`. Pages have no inline scripts, styles or handlers, and only the sign-in files are public. Everything else is served by the Worker after the owner check.
 - **STACK-9** Deploys and live secrets are the owner's call every time. Nothing deploys without a yes in that conversation.

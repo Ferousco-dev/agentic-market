@@ -9,3 +9,8 @@ worker-configuration.d.ts
 .DS_Store
 .claude/settings.local.json
 .claude/launch.json
+
+# Local tooling, kept out of the repo
+.claude/
+.githooks/
+.github/
