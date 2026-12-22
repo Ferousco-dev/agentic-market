@@ -76,7 +76,7 @@ test("the right password opens a session with a locked-down cookie", async () =>
   const session = cookie.split(";")[0];
   assert.equal(await (await route(call("/", { cookie: session }), env)).text(), "file:/app");
   const galaxy = await (await route(call("/api/galaxy?after=0", { cookie: session }), env)).json();
-  assert.equal(galaxy.villagers.length, 4);
+  assert.equal(galaxy.villagers.length, 6);
 });
 
 test("a wrong password, a missing hash or another site cannot sign in", async () => {

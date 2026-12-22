@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Villagers now own money and goods and can trade. They offer to sell or buy, accept offers and cancel their own. Only the keeper moves anything, and it refuses and logs every ask that breaks a rule.
+- Added days. After three turns each, night falls: farms yield, the supplier restocks every fourth day, and everyone eats or goes hungry.
+- Compute is now life. Thinking spends a villager's strength, food restores it, and a villager with none left dies. Their goods pass to their children or to the village.
+- Added a supplier (Alhaji Musa) and a lender (Mama Tola). Prices start from real May 2026 averages.
+- The page shows the day, offers, trades, refusals, broken promises, nights and deaths, and what each villager owns.
+- Fixed: a database change that failed halfway could be left half-applied. Every migration is now all-or-nothing.
 - Added the watching page: a sky where places are suns, villagers are planets and talk is the lines between them. Zoom in and the messages sit inside the lines.
 - Added owner sign-in with one password, a 12-hour session, sign-out that ends access at once, and a limit of five wrong tries per visitor.
 - Added the first four villagers and five real places. Villagers take turns to speak, each with its own model, and the keeper checks every reply before it is logged.

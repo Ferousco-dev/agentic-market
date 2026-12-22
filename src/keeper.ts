@@ -4,6 +4,9 @@
 import type { ChatMessage, ChatResult } from "./ai.ts";
 import { BRAINS } from "./config.ts";
 import type { Brain } from "./config.ts";
+import * as economy from "./economy.ts";
+import { ECONOMY, Refusal } from "./economy.ts";
+import type { Holding, Offer } from "./economy.ts";
 import { append, count, read } from "./eventlog.ts";
 import type { VillageEvent } from "./eventlog.ts";
 import { logIsProtected } from "./migrations.ts";
@@ -17,13 +20,26 @@ export const VILLAGE = {
   sayMaxChars: 280,
   memory: 8,
   galaxyPage: 500,
+  // A villager whose model rests longer than this misses the rest of the day.
+  longRestMs: 120_000,
 } as const;
 
+const TURN_KINDS = "'message', 'silent', 'message_rejected'";
+
 export interface Place { id: string; name: string; state: string; zone: string; knownFor: string }
-export interface Villager { id: number; name: string; occupation: string; placeId: string; brainId: string; family: string; alive: boolean }
-export interface Galaxy { places: Place[]; villagers: Villager[]; events: VillageEvent[]; running: boolean; lastId: number }
-export interface VillageStatus { events: number; logProtected: boolean; migrations: string[]; running: boolean }
+export interface Villager {
+  id: number; name: string; occupation: string; placeId: string; brainId: string; family: string; alive: boolean;
+  money: number; tokens: number; holdings: Holding[];
+}
+export interface OfferView { id: number; maker: string; side: "sell" | "buy"; good: string; remaining: number; price: number; to: string | null }
+export interface Galaxy { places: Place[]; villagers: Villager[]; offers: OfferView[]; events: VillageEvent[]; running: boolean; day: number; lastId: number }
+export interface VillageStatus { events: number; logProtected: boolean; migrations: string[]; running: boolean; day: number; money: number }
 export type TurnResult = { spoke: true; eventId: number } | { spoke: false; reason: string };
+
+export type Action =
+  | { act: "sell" | "buy"; good: string; qty: number; price: number; to: string | null }
+  | { act: "accept"; offer: number; qty: number | null }
+  | { act: "cancel"; offer: number };
 
 export interface Deps {
   now(): number;
@@ -47,24 +63,57 @@ function family(brainId: string): string {
   return BRAINS.find((b) => b.id === brainId)?.family ?? "unknown";
 }
 
-export function parseSpeech(text: string, speaker: string, names: string[]): { to: string; say: string } | null {
+function replyObject(text: string): Record<string, unknown> | null {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start === -1 || end <= start) return null;
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text.slice(start, end + 1));
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const { to, say } = parsed as { to?: unknown; say?: unknown };
+}
+
+export function parseSpeech(text: string, speaker: string, names: string[]): { to: string; say: string } | null {
+  const parsed = replyObject(text);
+  if (!parsed) return null;
+  const { to, say } = parsed;
   if (typeof to !== "string" || typeof say !== "string") return null;
   const words = say.trim();
   if (words.length === 0 || words.length > VILLAGE.sayMaxChars) return null;
   const target = to.trim().toLowerCase() === "all" ? "all" : names.find((n) => n.toLowerCase() === to.trim().toLowerCase());
   if (!target || target === speaker) return null;
   return { to: target, say: words };
+}
+
+// What a villager asks the keeper to do. "none" is fine; "bad" is logged and ignored.
+// Nothing here moves anything: the ledger checks every ask again (VIL-3).
+export function parseAction(text: string): Action | "none" | "bad" {
+  const ask = replyObject(text)?.do;
+  if (ask === undefined || ask === null) return "none";
+  if (typeof ask !== "object" || Array.isArray(ask)) return "bad";
+  const a = ask as Record<string, unknown>;
+  const int = (value: unknown): number | null => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null);
+  if (a.act === "sell" || a.act === "buy") {
+    const qty = int(a.qty);
+    const price = int(a.price);
+    if (typeof a.good !== "string" || qty === null || price === null) return "bad";
+    if (a.to !== undefined && a.to !== null && typeof a.to !== "string") return "bad";
+    const to = typeof a.to === "string" && a.to.trim().toLowerCase() !== "all" && a.to.trim() !== "" ? a.to.trim() : null;
+    return { act: a.act, good: a.good.trim().toLowerCase(), qty, price, to };
+  }
+  if (a.act === "accept") {
+    const offer = int(a.offer);
+    if (offer === null) return "bad";
+    if (a.qty !== undefined && a.qty !== null && int(a.qty) === null) return "bad";
+    return { act: "accept", offer, qty: int(a.qty) };
+  }
+  if (a.act === "cancel") {
+    const offer = int(a.offer);
+    return offer === null ? "bad" : { act: "cancel", offer };
+  }
+  return "bad";
 }
 
 export function makeKeeper(sql: Sql, deps: Deps): Keeper {
@@ -76,12 +125,24 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     }));
 
   const villagers = (): Villager[] =>
-    sql.run("SELECT id, name, occupation, place_id, brain_id, alive FROM villagers ORDER BY id").map((r) => ({
-      id: Number(r.id), name: String(r.name), occupation: String(r.occupation), placeId: String(r.place_id),
-      brainId: String(r.brain_id), family: family(String(r.brain_id)), alive: Number(r.alive) === 1,
-    }));
+    sql.run("SELECT id, name, occupation, place_id, brain_id, alive FROM villagers ORDER BY id").map((r) => {
+      const purse = economy.purse(sql, Number(r.id));
+      return {
+        id: Number(r.id), name: String(r.name), occupation: String(r.occupation), placeId: String(r.place_id),
+        brainId: String(r.brain_id), family: family(String(r.brain_id)), alive: Number(r.alive) === 1,
+        money: purse.money, tokens: purse.tokens, holdings: purse.holdings,
+      };
+    });
 
-  const running = (): boolean => sql.run("SELECT value FROM meta WHERE key = 'running'")[0]?.value === "1";
+  const meta = (key: string): string | undefined => {
+    const value = sql.run("SELECT value FROM meta WHERE key = ?", key)[0]?.value;
+    return value === undefined ? undefined : String(value);
+  };
+  const setMeta = (key: string, value: string): void => {
+    sql.run("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value);
+  };
+  const running = (): boolean => meta("running") === "1";
+  const today = (): number => Number(meta("day") ?? 1);
 
   const pace = (provider: string): PaceState => {
     const row = sql.run("SELECT state FROM pace WHERE provider = ?", provider)[0];
@@ -91,49 +152,76 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     sql.run("INSERT INTO pace (provider, state) VALUES (?, ?) ON CONFLICT (provider) DO UPDATE SET state = excluded.state", provider, JSON.stringify(state));
   };
 
-  const day = (now: number): number => {
-    const first = sql.run("SELECT at FROM events ORDER BY id LIMIT 1")[0];
-    return first ? Math.floor((now - Date.parse(String(first.at))) / 86_400_000) + 1 : 1;
-  };
-
   const turnsToday = (now: number): number => {
     const midnight = new Date(now);
     midnight.setUTCHours(0, 0, 0, 0);
-    return Number(sql.run("SELECT COUNT(*) AS n FROM events WHERE kind IN ('message', 'silent', 'message_rejected') AND at >= ?", midnight.toISOString())[0].n);
+    return Number(sql.run(`SELECT COUNT(*) AS n FROM events WHERE kind IN (${TURN_KINDS}) AND at >= ?`, midnight.toISOString())[0].n);
   };
 
-  async function turn(): Promise<TurnResult> {
-    const now = deps.now();
-    if (turnsToday(now) >= VILLAGE.turnsPerDay) return { spoke: false, reason: "daily_cap" };
-    const everyone = villagers().filter((v) => v.alive);
-    if (everyone.length === 0) return { spoke: false, reason: "nobody_alive" };
-    const order = sql.run("SELECT id FROM villagers WHERE alive = 1 ORDER BY last_turn, id").map((r) => Number(r.id));
-    const today = day(now);
+  const offerViews = (everyone: Villager[]): OfferView[] => {
+    const name = (id: number | null): string | null => (id === null ? null : everyone.find((v) => v.id === id)?.name ?? null);
+    return economy.openOffers(sql).map((o: Offer) => ({
+      id: o.id, maker: name(o.makerId) ?? "", side: o.side, good: o.good, remaining: o.remaining, price: o.price, to: name(o.toId),
+    }));
+  };
 
-    // The next villager whose own model is not resting. A model that said "slow down"
-    // only quiets the villagers who think with it, never the whole village.
-    let speaker: Villager | undefined;
-    let brain: Brain | undefined;
-    for (const id of order) {
-      const candidate = everyone.find((v) => v.id === id)!;
-      const candidateBrain = BRAINS.find((b) => b.id === candidate.brainId);
-      if (!candidateBrain) {
-        sql.run("UPDATE villagers SET last_turn = ? WHERE id = ?", now, candidate.id);
-        append(sql, { day: today, actor: candidate.name, kind: "silent", accepted: false, body: { reason: "no_brain" } });
-        return { spoke: false, reason: "no_brain" };
+  // The market day is over: old offers lapse, farms yield, everyone eats or goes hungry.
+  function closeDay(day: number, everyone: Villager[]): void {
+    const name = (id: number): string => everyone.find((v) => v.id === id)?.name ?? "";
+    const report = economy.night(sql, day);
+    append(sql, {
+      day, actor: "keeper", kind: "night",
+      body: {
+        expired: report.expired,
+        produced: report.produced.map((p) => ({ who: name(p.id), good: p.good, qty: p.qty })),
+        restocked: report.restocked.map((p) => ({ who: name(p.id), good: p.good, qty: p.qty, paid: p.paid })),
+        ate: report.ate.map((p) => ({ who: name(p.id), good: p.good })),
+        hungry: report.hungry.map(name),
+      },
+    });
+    setMeta("day", String(day + 1));
+    setMeta("calls_today", "0");
+  }
+
+  // VIL-3: the villager asks, the ledger decides. A refusal is logged, never hidden.
+  function carryOut(day: number, speaker: Villager, action: Action, everyone: Villager[]): void {
+    const byName = (name: string): Villager | undefined => everyone.find((v) => v.name.toLowerCase() === name.toLowerCase());
+    try {
+      if (action.act === "sell" || action.act === "buy") {
+        const good = sql.run("SELECT id FROM goods WHERE id = ? OR lower(name) = ?", action.good, action.good)[0];
+        if (!good) throw new Refusal("unknown_good");
+        const to = action.to === null ? null : byName(action.to);
+        if (to === undefined) throw new Refusal("bad_person");
+        const offerId = economy.postOffer(sql, day, speaker.id, { side: action.act, good: String(good.id), qty: action.qty, price: action.price, toId: to?.id ?? null });
+        append(sql, { day, actor: speaker.name, kind: "offer", body: { offer: offerId, side: action.act, good: String(good.id), qty: action.qty, price: action.price, to: to?.name ?? "all" } });
+      } else if (action.act === "accept") {
+        const trade = economy.acceptOffer(sql, day, speaker.id, action.offer, action.qty ?? undefined);
+        const seller = everyone.find((v) => v.id === trade.sellerId)!.name;
+        const buyer = everyone.find((v) => v.id === trade.buyerId)!.name;
+        append(sql, { day, actor: speaker.name, kind: "trade", body: { offer: trade.offerId, seller, buyer, good: trade.good, qty: trade.qty, price: trade.price, total: trade.qty * trade.price } });
+      } else {
+        economy.cancelOffer(sql, speaker.id, action.offer);
+        append(sql, { day, actor: speaker.name, kind: "offer_cancelled", body: { offer: action.offer } });
       }
-      if (!mayCall(pace("brain:" + candidateBrain.id), now)) continue;
-      speaker = candidate;
-      brain = candidateBrain;
-      break;
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      append(sql, { day, actor: speaker.name, kind: "action_refused", accepted: false, body: { act: action.act, reason: error.code } });
+      if (error.brokenBy !== null && action.act === "accept") {
+        // Someone offered to buy and could not pay when it came to it.
+        economy.cancelOffer(sql, error.brokenBy, action.offer);
+        append(sql, { day, actor: everyone.find((v) => v.id === error.brokenBy)?.name ?? "", kind: "promise_broken", accepted: false, body: { offer: action.offer, to: speaker.name } });
+      }
     }
-    if (!speaker || !brain) return { spoke: false, reason: "pacing" };
-    if (inFlight.has(brain.provider) || !mayCall(pace(brain.provider), now)) return { spoke: false, reason: "pacing" };
+  }
 
-    inFlight.add(brain.provider);
-    sql.run("UPDATE villagers SET last_turn = ? WHERE id = ?", now, speaker.id);
-    const place = places().find((p) => p.id === speaker.placeId)!;
-    const neighbours = everyone.filter((v) => v.id !== speaker.id && v.placeId === speaker.placeId);
+  function prompt(day: number, speaker: Villager, place: Place, neighbours: Villager[], everyone: Villager[]): ChatMessage[] {
+    const goods = sql.run("SELECT id, unit, base_price, food FROM goods ORDER BY id");
+    const naira = (n: number): string => "N" + n.toLocaleString("en-NG");
+    const have = speaker.holdings.map((h) => `${h.qty} ${h.good}${h.locked ? ` (${h.locked} set aside for your offers)` : ""}`).join(", ") || "nothing";
+    const daysLeft = Math.floor(speaker.tokens / (ECONOMY.tokensPerMeal * 0.7));
+    const offers = offerViews(everyone)
+      .filter((o) => o.to === null || o.to === speaker.name || o.maker === speaker.name)
+      .map((o) => `#${o.id} ${o.maker === speaker.name ? "you" : o.maker} ${o.side === "sell" ? "sells" : "wants to buy"} ${o.remaining} ${o.good} at ${naira(o.price)} each${o.to ? ` (for ${o.to} only)` : ""}`);
     const recent = sql
       .run("SELECT actor, body FROM events WHERE kind = 'message' ORDER BY id DESC LIMIT ?", VILLAGE.memory)
       .reverse()
@@ -141,20 +229,96 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         const body = JSON.parse(String(r.body)) as { to: string; text: string };
         return `${r.actor} to ${body.to}: ${body.text}`;
       });
-    const messages: ChatMessage[] = [
+    const mine = sql
+      .run(`SELECT kind, body FROM events WHERE actor = ? AND kind IN ('trade', 'action_refused', 'promise_broken') ORDER BY id DESC LIMIT 3`, speaker.name)
+      .reverse()
+      .map((r) => {
+        const body = JSON.parse(String(r.body)) as Record<string, unknown>;
+        if (r.kind === "trade") return `The keeper recorded: ${body.buyer} bought ${body.qty} ${body.good} from ${body.seller} for ${naira(Number(body.total))}.`;
+        if (r.kind === "promise_broken") return "You offered to buy and could not pay. The village saw it.";
+        return `The keeper refused your last ask (${String(body.reason).replaceAll("_", " ")}).`;
+      });
+    return [
       {
         role: "system",
         content:
           `You are ${speaker.name}, a ${speaker.occupation} in ${place.name}, a farming village in ${place.state} State, Nigeria. ` +
           "Speak like a real villager: short, warm and practical, with a Yoruba greeting now and then. You know only what a villager would know. " +
           `Others here: ${neighbours.map((v) => `${v.name} (${v.occupation})`).join(", ")}. ` +
-          'Reply with one line of JSON and nothing else: {"to": "<one name from the list, or all>", "say": "<what you say, under 200 characters>"}',
+          "You must eat 1 kg of food every night or you grow weak, and a villager with no strength left dies. " +
+          "Only the village keeper moves money and goods. You may ask the keeper for one thing each turn, and the keeper refuses anything you cannot honour. " +
+          'Reply with one line of JSON and nothing else: {"to": "<one name from the list, or all>", "say": "<what you say, under 200 characters>", "do": <one ask, or null>}. ' +
+          'Asks: {"act":"sell","good":"rice","qty":5,"price":1900} or the same with "act":"buy" (add "to":"<name>" to offer to one person only); ' +
+          '{"act":"accept","offer":3} to take an open offer (add "qty" to take part of it); {"act":"cancel","offer":3} to withdraw your own.',
       },
       {
         role: "user",
-        content: `Recent talk in the village:\n${recent.length ? recent.join("\n") : "Nobody has spoken yet."}\n\nIt is your turn to speak.`,
+        content:
+          `Day ${day}. You have ${naira(speaker.money)} and ${have}. ` +
+          `Your strength will last about ${daysLeft} more ${daysLeft === 1 ? "day" : "days"} without food.\n` +
+          `Usual prices: ${goods.map((g) => `${g.id} ${naira(Number(g.base_price))} per ${g.unit}${Number(g.food) === 1 ? "" : " (not food)"}`).join(", ")}.\n` +
+          `Open offers:\n${offers.length ? offers.join("\n") : "None."}\n` +
+          (mine.length ? `${mine.join("\n")}\n` : "") +
+          `Recent talk in the village:\n${recent.length ? recent.join("\n") : "Nobody has spoken yet."}\n\nIt is your turn.`,
       },
     ];
+  }
+
+  async function turn(): Promise<TurnResult> {
+    const now = deps.now();
+    if (turnsToday(now) >= VILLAGE.turnsPerDay) return { spoke: false, reason: "daily_cap" };
+    const all = villagers();
+    const everyone = all.filter((v) => v.alive);
+    if (everyone.length === 0) return { spoke: false, reason: "nobody_alive" };
+    const day = today();
+    const waiting = sql
+      .run("SELECT id FROM villagers WHERE alive = 1 AND turns_today < ? ORDER BY last_turn, id", ECONOMY.turnsPerDay)
+      .map((r) => everyone.find((v) => v.id === Number(r.id))!);
+    if (waiting.length === 0) {
+      closeDay(day, all);
+      return { spoke: false, reason: "night" };
+    }
+
+    // The next villager whose own model is not resting. A model that said "slow down"
+    // only quiets the villagers who think with it, never the whole village.
+    let speaker: Villager | undefined;
+    let brain: Brain | undefined;
+    let shortRest = false;
+    for (const candidate of waiting) {
+      const candidateBrain = BRAINS.find((b) => b.id === candidate.brainId);
+      if (!candidateBrain) {
+        sql.run("UPDATE villagers SET last_turn = ?, turns_today = turns_today + 1 WHERE id = ?", now, candidate.id);
+        append(sql, { day, actor: candidate.name, kind: "silent", accepted: false, body: { reason: "no_brain" } });
+        return { spoke: false, reason: "no_brain" };
+      }
+      const rest = pace("brain:" + candidateBrain.id);
+      if (!mayCall(rest, now)) {
+        if (Math.max(rest.nextAt, rest.restUntil) - now <= VILLAGE.longRestMs) shortRest = true;
+        continue;
+      }
+      speaker = candidate;
+      brain = candidateBrain;
+      break;
+    }
+    if (!speaker || !brain) {
+      // Everyone still waiting thinks with a model that is resting for a long while.
+      // Once the others have had their day, these ones miss the rest of it.
+      if (!shortRest && Number(meta("calls_today") ?? 0) > 0) {
+        for (const v of waiting) {
+          sql.run("UPDATE villagers SET turns_today = ? WHERE id = ?", ECONOMY.turnsPerDay, v.id);
+          append(sql, { day, actor: v.name, kind: "missed_day", accepted: false, body: { reason: "model_resting", brain: v.brainId } });
+        }
+      }
+      return { spoke: false, reason: "pacing" };
+    }
+    if (inFlight.has(brain.provider) || !mayCall(pace(brain.provider), now)) return { spoke: false, reason: "pacing" };
+
+    inFlight.add(brain.provider);
+    sql.run("UPDATE villagers SET last_turn = ?, turns_today = turns_today + 1 WHERE id = ?", now, speaker.id);
+    setMeta("calls_today", String(Number(meta("calls_today") ?? 0) + 1));
+    const place = places().find((p) => p.id === speaker.placeId)!;
+    const neighbours = everyone.filter((v) => v.id !== speaker.id && v.placeId === speaker.placeId);
+    const messages = prompt(day, speaker, place, neighbours, all);
 
     let result: ChatResult;
     try {
@@ -172,22 +336,39 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       } else {
         savePace(brain.provider, failed(providerPace, after));
       }
-      append(sql, { day: today, actor: speaker.name, kind: "silent", accepted: false, body: { reason: result.error, brain: brain.id } });
+      append(sql, { day, actor: speaker.name, kind: "silent", accepted: false, body: { reason: result.error, brain: brain.id } });
       return { spoke: false, reason: result.error };
     }
     savePace(brain.provider, succeeded(providerPace, after));
     savePace("brain:" + brain.id, succeeded(brainPace, after));
     const tokens = result.inputTokens + result.outputTokens;
+    const left = economy.spendTokens(sql, speaker.id, tokens);
+
     const speech = parseSpeech(result.text, speaker.name, neighbours.map((v) => v.name));
+    let outcome: TurnResult;
     if (!speech) {
-      append(sql, { day: today, actor: speaker.name, kind: "message_rejected", accepted: false, body: { reason: "bad_shape", brain: brain.id, tokens } });
-      return { spoke: false, reason: "bad_shape" };
+      append(sql, { day, actor: speaker.name, kind: "message_rejected", accepted: false, body: { reason: "bad_shape", brain: brain.id, tokens } });
+      outcome = { spoke: false, reason: "bad_shape" };
+    } else {
+      const eventId = append(sql, {
+        day, actor: speaker.name, kind: "message",
+        body: { to: speech.to, text: speech.say, place: speaker.placeId, brain: brain.id, tokens },
+      });
+      outcome = { spoke: true, eventId };
+      const action = parseAction(result.text);
+      if (action === "bad") {
+        append(sql, { day, actor: speaker.name, kind: "action_refused", accepted: false, body: { act: "unknown", reason: "bad_shape" } });
+      } else if (action !== "none") {
+        carryOut(day, speaker, action, all);
+      }
     }
-    const eventId = append(sql, {
-      day: today, actor: speaker.name, kind: "message",
-      body: { to: speech.to, text: speech.say, place: speaker.placeId, brain: brain.id, tokens },
-    });
-    return { spoke: true, eventId };
+
+    // VIL-7: compute is life. Thinking spends it, food restores it, and at nothing a villager dies.
+    if (left <= 0) {
+      const { heirs } = economy.die(sql, speaker.id, day);
+      append(sql, { day, actor: speaker.name, kind: "death", body: { reason: "no_strength", heirs: heirs.map((id) => all.find((v) => v.id === id)?.name ?? "") } });
+    }
+    return outcome;
   }
 
   return {
@@ -196,14 +377,20 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       logProtected: logIsProtected(sql),
       migrations: sql.run("SELECT name FROM schema_migrations ORDER BY name").map((r) => String(r.name)),
       running: running(),
+      day: today(),
+      money: economy.allMoney(sql),
     }),
     galaxy: (afterId) => {
       const events = read(sql, Math.max(0, Math.floor(afterId) || 0), VILLAGE.galaxyPage);
-      return { places: places(), villagers: villagers(), events, running: running(), lastId: events.length ? events[events.length - 1].id : afterId };
+      const everyone = villagers();
+      return {
+        places: places(), villagers: everyone, offers: offerViews(everyone), events, running: running(), day: today(),
+        lastId: events.length ? events[events.length - 1].id : afterId,
+      };
     },
     turn,
     setRunning: (on) => {
-      sql.run("INSERT INTO meta (key, value) VALUES ('running', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", on ? "1" : "0");
+      setMeta("running", on ? "1" : "0");
       return on;
     },
     running,

@@ -20,6 +20,7 @@ export class Village extends DurableObject {
       script: (statements) => {
         storage.exec(statements);
       },
+      atomic: (work) => ctx.storage.transactionSync(work),
     };
     this.keeper = makeKeeper(sql, {
       now: () => Date.now(),
@@ -27,7 +28,7 @@ export class Village extends DurableObject {
         const key = providerKey(env, brain.provider);
         const baseUrl = PROVIDER_BASE_URLS[brain.provider];
         if (!key || !baseUrl) return { ok: false, error: "key_refused" };
-        return chat({ baseUrl, key, model: brain.model, messages, maxTokens: 1024 });
+        return chat({ baseUrl, key, model: brain.model, messages, maxTokens: 2048 });
       },
     });
     ctx.blockConcurrencyWhile(async () => {

@@ -113,7 +113,19 @@ function take(event, fresh) {
     }
     link.messages.push(event);
     if (fresh && !still) state.pulses.push({ link, from: event.actor, text: event.body.text, born: performance.now() });
-  } else if (fresh && !still) {
+  } else if (event.kind === "trade") {
+    // Goods travel along the line from the seller to the buyer, and stay in it like talk.
+    const { seller, buyer } = event.body;
+    const key = linkKey(seller, buyer);
+    let link = state.links.get(key);
+    if (!link) {
+      link = { key, a: seller, b: buyer, place: "village", messages: [] };
+      state.links.set(key, link);
+    }
+    const words = describe(event).text;
+    link.messages.push({ ...event, actor: seller, body: { ...event.body, to: buyer, text: words } });
+    if (fresh && !still) state.pulses.push({ link, from: seller, text: words, born: performance.now() });
+  } else if (fresh && !still && (event.accepted === false || event.kind === "death")) {
     state.stumbles.push({ name: event.actor, born: performance.now() });
   }
 }
@@ -132,6 +144,7 @@ async function load() {
     state.places = data.places;
     state.villagers = data.villagers;
     state.running = data.running;
+    state.day = data.day;
     for (const event of data.events) take(event, !first);
     state.lastId = data.lastId;
     more = data.events.length >= 500;
@@ -359,7 +372,8 @@ function notice(message) {
 function renderChrome() {
   const alive = state.villagers.filter((v) => v.alive).length;
   const said = state.events.filter((e) => e.kind === "message").length;
-  el("counts").textContent = `${alive} ${alive === 1 ? "villager" : "villagers"} · ${said} ${said === 1 ? "message" : "messages"}`;
+  const trades = state.events.filter((e) => e.kind === "trade").length;
+  el("counts").textContent = `Day ${state.day ?? 1} · ${alive} ${alive === 1 ? "villager" : "villagers"} · ${said} ${said === 1 ? "message" : "messages"} · ${trades} ${trades === 1 ? "trade" : "trades"}`;
   el("run").textContent = state.running ? "Rest village" : "Wake village";
   el("run").setAttribute("aria-pressed", String(state.running));
   el("depth").textContent = DEPTHS.find(([limit]) => state.cam.scale < limit)[1];
@@ -370,7 +384,71 @@ const QUIET_REASONS = {
   provider_down: "could not think: the model was down",
   out_of_tokens: "could not think: out of compute",
   bad_shape: "said something the keeper could not accept",
+  timeout: "could not think: the model took too long",
+  bad_reply: "could not think: the model sent nothing usable",
+  unreachable: "could not think: the model could not be reached",
+  provider_error: "could not think: the model had a fault",
+  key_refused: "could not think: the model refused our key",
+  no_brain: "has no model to think with",
 };
+
+const REFUSALS = {
+  not_enough_goods: "they do not have the goods",
+  not_enough_money: "they do not have the money",
+  buyer_cannot_pay: "the buyer could not pay",
+  no_such_offer: "that offer is gone",
+  own_offer: "it was their own offer",
+  not_for_you: "that offer was for someone else",
+  not_your_offer: "the offer was not theirs",
+  unknown_good: "nobody here trades that",
+  bad_person: "there is no such person here",
+  bad_quantity: "the amount made no sense",
+  bad_price: "the price made no sense",
+  bad_shape: "the keeper could not read it",
+};
+
+function naira(amount) {
+  return "N" + Number(amount).toLocaleString("en-NG");
+}
+
+function involves(event, name) {
+  const body = event.body;
+  return event.actor === name || body.to === name || body.seller === name || body.buyer === name;
+}
+
+// One plain line for everything that is not talk.
+function describe(event) {
+  const body = event.body;
+  switch (event.kind) {
+    case "offer":
+      return { tone: "deal", who: event.actor, text: `${body.side === "sell" ? "offers" : "wants to buy"} ${body.qty} ${body.good} at ${naira(body.price)} each${body.to === "all" ? "" : `, for ${body.to} only`}` };
+    case "trade":
+      return { tone: "deal", who: `${body.seller} to ${body.buyer}`, text: `sold ${body.qty} ${body.good} for ${naira(body.total)}` };
+    case "offer_cancelled":
+      return { tone: "keeper", who: event.actor, text: "withdrew an offer" };
+    case "action_refused":
+      return { tone: "quiet", who: event.actor, text: `asked the keeper and was refused: ${REFUSALS[body.reason] ?? "it broke a rule"}` };
+    case "promise_broken":
+      return { tone: "quiet", who: event.actor, text: `promised to buy from ${body.to} and could not pay` };
+    case "missed_day":
+      return { tone: "quiet", who: event.actor, text: "missed the day: the model was resting" };
+    case "death":
+      return { tone: "quiet", who: event.actor, text: "has died, with no strength left" };
+    case "night": {
+      const hungry = body.hungry ?? [];
+      return { tone: "keeper", who: `Night ${event.day}`, text: `${(body.ate ?? []).length} ate${hungry.length ? `. ${hungry.join(", ")} went hungry` : ""}` };
+    }
+    default:
+      return { tone: "quiet", who: event.actor, text: QUIET_REASONS[body.reason] ?? "stayed quiet" };
+  }
+}
+
+function belongings(villager) {
+  if (!villager.alive) return "Has died.";
+  const goods = villager.holdings.map((h) => `${h.qty} ${h.good.replace("_", " ")}`).join(", ");
+  const days = Math.floor(villager.tokens / 4200);
+  return `Has ${naira(villager.money)}${goods ? ` and ${goods}` : ""}. Strength for about ${days} ${days === 1 ? "day" : "days"} without food.`;
+}
 
 function renderTalk() {
   const list = el("talk-list");
@@ -379,8 +457,8 @@ function renderTalk() {
   let about = "";
   if (selected?.type === "villager") {
     const villager = state.villagers.find((v) => v.id === selected.id);
-    events = events.filter((e) => e.actor === villager.name || e.body.to === villager.name);
-    about = `${villager.name}, ${villager.occupation}. Thinks with ${villager.family}.`;
+    events = events.filter((e) => involves(e, villager.name));
+    about = `${villager.name}, ${villager.occupation}. Thinks with ${villager.family}. ${belongings(villager)}`;
   } else if (selected?.type === "link") {
     const link = state.links.get(selected.key);
     events = link.messages;
@@ -398,9 +476,10 @@ function renderTalk() {
         who.textContent = `${event.actor} to ${event.body.to === "all" ? "everyone" : event.body.to}`;
         item.append(who, event.body.text);
       } else {
-        item.className = "quiet";
-        who.textContent = event.actor;
-        item.append(who, QUIET_REASONS[event.body.reason] ?? "stayed quiet");
+        const line = describe(event);
+        item.className = line.tone;
+        who.textContent = line.who;
+        item.append(who, line.text);
       }
       return item;
     }),

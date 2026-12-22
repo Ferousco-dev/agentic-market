@@ -81,6 +81,93 @@ INSERT INTO villagers (name, occupation, place_id, brain_id) VALUES
     ('Iya Sade', 'garri processor', 'village', 'minimax');
 `,
   },
+  {
+    // Prices are NBS national averages for May 2026, naira per kg (palm oil per 75cl bottle).
+    // Sources are in research/prices.csv.
+    name: "0004_economy",
+    sql: `
+CREATE TABLE goods (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    base_price INTEGER NOT NULL CHECK (base_price > 0),
+    food INTEGER NOT NULL CHECK (food IN (0, 1))
+);
+INSERT INTO goods (id, name, unit, base_price, food) VALUES
+    ('yam', 'yam', 'kg', 2347, 1),
+    ('rice', 'local rice', 'kg', 1905, 1),
+    ('garri', 'white garri', 'kg', 813, 1),
+    ('beans', 'brown beans', 'kg', 1345, 1),
+    ('maize', 'white maize', 'kg', 816, 1),
+    ('palm_oil', 'palm oil', 'bottle', 2397, 0);
+ALTER TABLE villagers ADD COLUMN money INTEGER NOT NULL DEFAULT 0 CHECK (money >= 0);
+ALTER TABLE villagers ADD COLUMN tokens_left INTEGER NOT NULL DEFAULT 0 CHECK (tokens_left >= 0);
+ALTER TABLE villagers ADD COLUMN produces TEXT REFERENCES goods (id);
+ALTER TABLE villagers ADD COLUMN output_per_day INTEGER NOT NULL DEFAULT 0 CHECK (output_per_day >= 0);
+ALTER TABLE villagers ADD COLUMN turns_today INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE villagers ADD COLUMN born_day INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE villagers ADD COLUMN died_day INTEGER;
+CREATE TABLE holdings (
+    villager_id INTEGER NOT NULL REFERENCES villagers (id),
+    good_id TEXT NOT NULL REFERENCES goods (id),
+    qty INTEGER NOT NULL CHECK (qty >= 0),
+    locked INTEGER NOT NULL DEFAULT 0 CHECK (locked >= 0 AND locked <= qty),
+    PRIMARY KEY (villager_id, good_id)
+);
+CREATE TABLE offers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    maker_id INTEGER NOT NULL REFERENCES villagers (id),
+    side TEXT NOT NULL CHECK (side IN ('sell', 'buy')),
+    good_id TEXT NOT NULL REFERENCES goods (id),
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    remaining INTEGER NOT NULL CHECK (remaining >= 0 AND remaining <= qty),
+    price_each INTEGER NOT NULL CHECK (price_each > 0),
+    to_id INTEGER REFERENCES villagers (id),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'cancelled', 'expired'))
+);
+CREATE INDEX offers_open ON offers (status, day);
+CREATE TABLE trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    offer_id INTEGER NOT NULL REFERENCES offers (id),
+    seller_id INTEGER NOT NULL REFERENCES villagers (id),
+    buyer_id INTEGER NOT NULL REFERENCES villagers (id),
+    good_id TEXT NOT NULL REFERENCES goods (id),
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    price_each INTEGER NOT NULL CHECK (price_each > 0)
+);
+CREATE TABLE commons (
+    good_id TEXT PRIMARY KEY REFERENCES goods (id),
+    qty INTEGER NOT NULL CHECK (qty >= 0)
+);
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    villager_id INTEGER NOT NULL REFERENCES villagers (id),
+    day INTEGER NOT NULL,
+    note TEXT NOT NULL
+);
+INSERT INTO villagers (name, occupation, place_id, brain_id) VALUES
+    ('Alhaji Musa', 'supplier', 'village', 'deepseek'),
+    ('Mama Tola', 'lender', 'village', 'glm');
+UPDATE villagers SET tokens_left = 40000;
+UPDATE villagers SET money = 20000, produces = 'yam', output_per_day = 6 WHERE name = 'Ade';
+UPDATE villagers SET money = 60000 WHERE name = 'Bisi';
+UPDATE villagers SET money = 30000 WHERE name = 'Kunle';
+UPDATE villagers SET money = 15000, produces = 'garri', output_per_day = 5 WHERE name = 'Iya Sade';
+UPDATE villagers SET money = 150000 WHERE name = 'Alhaji Musa';
+UPDATE villagers SET money = 250000 WHERE name = 'Mama Tola';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'yam', 40 FROM villagers WHERE name = 'Ade';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'rice', 30 FROM villagers WHERE name = 'Bisi';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'garri', 6 FROM villagers WHERE name = 'Kunle';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'garri', 30 FROM villagers WHERE name = 'Iya Sade';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'rice', 40 FROM villagers WHERE name = 'Alhaji Musa';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'beans', 30 FROM villagers WHERE name = 'Alhaji Musa';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'palm_oil', 15 FROM villagers WHERE name = 'Alhaji Musa';
+INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'maize', 8 FROM villagers WHERE name = 'Mama Tola';
+INSERT INTO meta (key, value) VALUES ('day', '1'), ('commons_money', '0'), ('outside_money', '0');
+`,
+  },
 ];
 
 export function migrate(
@@ -94,12 +181,15 @@ export function migrate(
   const applied: string[] = [];
   for (const migration of migrations) {
     if (done.has(migration.name)) continue;
-    sql.script(migration.sql);
-    sql.run(
-      "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
-      migration.name,
-      new Date().toISOString(),
-    );
+    // All of a migration lands, or none of it does. A half-applied one cannot be re-run.
+    sql.atomic(() => {
+      sql.script(migration.sql);
+      sql.run(
+        "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
+        migration.name,
+        new Date().toISOString(),
+      );
+    });
     applied.push(migration.name);
   }
   return applied;
