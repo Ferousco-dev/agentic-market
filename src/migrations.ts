@@ -25,6 +25,62 @@ BEGIN
 END;
 `,
   },
+  {
+    name: "0002_sessions",
+    sql: `
+CREATE TABLE sessions (
+    id_hash TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE login_failures (
+    who_hash TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX login_failures_who ON login_failures (who_hash, at);
+`,
+  },
+  {
+    name: "0003_world",
+    sql: `
+CREATE TABLE places (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    known_for TEXT NOT NULL
+);
+CREATE TABLE villagers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    occupation TEXT NOT NULL,
+    place_id TEXT NOT NULL REFERENCES places (id),
+    brain_id TEXT NOT NULL,
+    parent_id INTEGER REFERENCES villagers (id),
+    alive INTEGER NOT NULL DEFAULT 1 CHECK (alive IN (0, 1)),
+    last_turn INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE pace (
+    provider TEXT PRIMARY KEY,
+    state TEXT NOT NULL
+);
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT INTO places (id, name, state, zone, known_for) VALUES
+    ('village', 'Abule Oja', 'Oyo', 'South-west', 'yam, cassava and garri, maize, aso-oke cloth'),
+    ('bodija', 'Bodija market, Ibadan', 'Oyo', 'South-west', 'grains, yam, garri and livestock in small lots'),
+    ('mile12', 'Mile 12 market, Lagos', 'Lagos', 'South-west', 'tomatoes, pepper, onions and yam from the north'),
+    ('zakibiam', 'Zaki Biam yam market', 'Benue', 'Middle belt', 'yam by the hundred tubers'),
+    ('dawanau', 'Dawanau grain market, Kano', 'Kano', 'North-west', 'grain, beans and groundnut');
+INSERT INTO villagers (name, occupation, place_id, brain_id) VALUES
+    ('Ade', 'yam farmer', 'village', 'minimax'),
+    ('Bisi', 'rice seller', 'village', 'deepseek'),
+    ('Kunle', 'lorry driver', 'village', 'glm'),
+    ('Iya Sade', 'garri processor', 'village', 'minimax');
+`,
+  },
 ];
 
 export function migrate(

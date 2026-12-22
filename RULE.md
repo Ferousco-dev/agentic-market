@@ -145,6 +145,9 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **VIL-13** Places are real Nigerian places and goods come from where they really come from (`research/places.md`). No coordinates are needed: the map is a list of places and the roads between them.
 - **VIL-14** Travel costs money and days, and goes through the keeper like any trade. A driver is an agent who is paid for the trip. Goods on the road can spoil.
 - **VIL-15** A villager only says what comes after its private thinking. The AI layer strips thinking before anything is logged or shown.
+- **VIL-16** The page shows the truth. A villager whose model was busy, or whose words the keeper refused, is shown as quiet with the reason. Never fill a gap with made-up talk.
+- **VIL-17** A busy model quiets only the villagers who think with it. The rest of the village carries on.
+- **VIL-18** A villager's words reach the page as text only. The page never turns them into markup or code.
 
 ## Stack (project rules)
 
@@ -156,4 +159,5 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **STACK-6** Everything runs on Cloudflare: one Worker in TypeScript, and one Durable Object per village as the keeper, with its own SQLite storage. See `docs/decisions/0002-cloudflare.md`.
 - **STACK-7** Logic that can be tested without Cloudflare stays in modules that do not import `cloudflare:workers`, so Node can test it. Only `src/village.ts` and `src/index.ts` touch the platform.
 - **STACK-8** The keeper refuses to start unless the database itself blocks edits and deletes of log rows.
+- **STACK-10** Page files live in `public/`. Pages have no inline scripts, styles or handlers, and only the sign-in files are public. Everything else is served by the Worker after the owner check.
 - **STACK-9** Deploys and live secrets are the owner's call every time. Nothing deploys without a yes in that conversation.

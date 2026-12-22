@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Abule Oja</title>
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap">
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<canvas id="sky" tabindex="0" role="img" aria-label="The village as a sky of places, villagers and the talk between them. Arrow keys move, plus and minus zoom, zero resets."></canvas>
+<header class="top">
+  <div class="name"><span class="mark" aria-hidden="true"></span><h1>Abule Oja</h1><p class="muted" id="counts"></p></div>
+  <div class="controls">
+    <button id="run" type="button" aria-pressed="false">Wake village</button>
+    <button id="out" type="button">Sign out</button>
+  </div>
+</header>
+<nav class="zoom" aria-label="Zoom">
+  <button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button>
+  <span id="depth" class="muted">Village</span>
+  <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+  <button id="zoom-reset" type="button">Reset</button>
+</nav>
+<aside class="talk" aria-labelledby="talk-title">
+  <div class="talk-head">
+    <h2 id="talk-title">Talk</h2>
+    <button id="talk-clear" type="button" hidden>Show all</button>
+  </div>
+  <p class="muted" id="talk-about"></p>
+  <ol id="talk-list" aria-live="polite"></ol>
+</aside>
+<p class="notice" id="notice" role="status" hidden></p>
+<script src="/assets/app.js"></script>
+</body>
+</html>

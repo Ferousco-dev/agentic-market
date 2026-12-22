@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CODE_DIRS = ["src", "tests", "scripts"];
+const CODE_DIRS = ["src", "tests", "scripts", "public"];
 const SECRET_FILES = [".dev.vars", ".env"];
 const MAY_READ_SECRETS = new Set(["src/config.ts", "src/auth.ts", "src/routes.ts"]);
 
@@ -74,6 +74,32 @@ function checkFiles() {
   return problems;
 }
 
+// UI-5 and SEC-16: no browser blue, and nothing inline that the content policy would block.
+function checkPages() {
+  const problems = [];
+  const base = existsSync(join(ROOT, "public/assets/base.css")) ? readText("public/assets/base.css") : "";
+  for (const needed of ["-webkit-tap-highlight-color: transparent", "::selection", "accent-color", ":focus:not(:focus-visible)", ":focus-visible"]) {
+    if (!base.includes(needed)) problems.push(`public/assets/base.css: missing "${needed}" (UI-5, no browser blue).`);
+  }
+  for (const rel of trackedFiles().filter((f) => f.startsWith("public/") && existsSync(join(ROOT, f)))) {
+    const text = readText(rel);
+    if (text === null) continue;
+    if (rel.endsWith(".html")) {
+      if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(text) || /\sstyle=|<style|\son[a-z]+=/i.test(text)) {
+        problems.push(`${rel}: inline script, style or handler. Put it in a file (SEC-16).`);
+      }
+      if (/<form(?![^>]*novalidate)/i.test(text)) problems.push(`${rel}: form without novalidate (UI-7).`);
+    }
+    if (rel.endsWith(".js") && /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/.test(text)) {
+      problems.push(`${rel}: builds HTML from text. Use textContent so a villager's words can never run as code.`);
+    }
+    if (/\b(Inter|Fraunces|Roboto)\b|lucide|backdrop-filter|linear-gradient|radial-gradient/i.test(text)) {
+      problems.push(`${rel}: uses a banned font, icon set, blur or gradient (owner's design standards).`);
+    }
+  }
+  return problems;
+}
+
 function checkSecretFileModes() {
   return SECRET_FILES.filter((name) => existsSync(join(ROOT, name)))
     .filter((name) => statSync(join(ROOT, name)).mode & 0o077)
@@ -97,6 +123,7 @@ function checkBuild() {
 
 const problems = [
   ...checkFiles(),
+  ...checkPages(),
   ...checkSecretFileModes(),
   ...run("Tests", process.execPath, ["--test", "tests/"]),
   ...checkBuild(),

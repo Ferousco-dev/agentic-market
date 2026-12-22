@@ -11,7 +11,7 @@ export interface PaceState {
 export const PACE = {
   gapMs: 4_000,
   firstBackoffMs: 30_000,
-  maxRefusals: 4,
+  maxRefusals: 6,
   restMs: 24 * 60 * 60 * 1000,
 } as const;
 
