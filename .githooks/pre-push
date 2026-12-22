@@ -1,0 +1,14 @@
+#!/bin/sh
+# GIT-1: never push main. Then run every check.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$local_ref" != "refs/heads/main" ]; then
+    echo "Pushing a branch onto main is not allowed. Open a pull request."
+    exit 1
+  fi
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$(git rev-list --count "$local_sha" 2>/dev/null)" != "1" ]; then
+    echo "Pushing to main is not allowed. Open a pull request."
+    exit 1
+  fi
+done
+root=$(git rev-parse --show-toplevel)
+exec python3 "$root/scripts/check.py"
