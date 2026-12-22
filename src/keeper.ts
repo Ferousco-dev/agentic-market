@@ -7,6 +7,8 @@ import type { Brain } from "./config.ts";
 import * as economy from "./economy.ts";
 import { ECONOMY, Refusal } from "./economy.ts";
 import type { Holding, Offer } from "./economy.ts";
+import * as life from "./life.ts";
+import type { Cv } from "./life.ts";
 import { append, count, read } from "./eventlog.ts";
 import type { VillageEvent } from "./eventlog.ts";
 import { logIsProtected } from "./migrations.ts";
@@ -29,21 +31,31 @@ const TURN_KINDS = "'message', 'silent', 'message_rejected'";
 export interface Place { id: string; name: string; state: string; zone: string; knownFor: string }
 export interface Villager {
   id: number; name: string; occupation: string; placeId: string; brainId: string; family: string; alive: boolean;
-  money: number; tokens: number; holdings: Holding[];
+  money: number; tokens: number; holdings: Holding[]; parent: string | null; bornDay: number; cv: Cv;
 }
+export interface LoanView { id: number; lender: string; borrower: string; amount: number; repay: number; days: number; dueDay: number | null; good: string | null; qty: number; status: string }
+export interface JobView { id: number; employer: string; worker: string; wage: number; daysLeft: number; work: string; status: string }
 export interface OfferView { id: number; maker: string; side: "sell" | "buy"; good: string; remaining: number; price: number; to: string | null }
-export interface Galaxy { places: Place[]; villagers: Villager[]; offers: OfferView[]; events: VillageEvent[]; running: boolean; day: number; lastId: number }
+export interface Galaxy { places: Place[]; villagers: Villager[]; offers: OfferView[]; loans: LoanView[]; jobs: JobView[]; events: VillageEvent[]; running: boolean; day: number; lastId: number }
 export interface VillageStatus { events: number; logProtected: boolean; migrations: string[]; running: boolean; day: number; money: number }
 export type TurnResult = { spoke: true; eventId: number } | { spoke: false; reason: string };
 
 export type Action =
   | { act: "sell" | "buy"; good: string; qty: number; price: number; to: string | null }
   | { act: "accept"; offer: number; qty: number | null }
-  | { act: "cancel"; offer: number };
+  | { act: "cancel"; offer: number }
+  | { act: "lend"; to: string; amount: number; repay: number; days: number; good: string | null; qty: number }
+  | { act: "borrow" | "repay"; loan: number }
+  | { act: "hire"; to: string; wage: number; days: number; work: string }
+  | { act: "take_job"; job: number }
+  | { act: "child"; name: string }
+  | { act: "become"; occupation: string };
 
 export interface Deps {
   now(): number;
   chat(brain: Brain, messages: ChatMessage[]): Promise<ChatResult>;
+  // A number from 0 up to 1, for weather and bad luck.
+  random(): number;
 }
 
 export interface Keeper {
@@ -113,6 +125,34 @@ export function parseAction(text: string): Action | "none" | "bad" {
     const offer = int(a.offer);
     return offer === null ? "bad" : { act: "cancel", offer };
   }
+  if (a.act === "lend") {
+    const amount = int(a.amount);
+    const repay = int(a.repay);
+    const days = int(a.days);
+    if (typeof a.to !== "string" || amount === null || repay === null || days === null) return "bad";
+    if (a.collateral === undefined || a.collateral === null) return { act: "lend", to: a.to.trim(), amount, repay, days, good: null, qty: 0 };
+    if (typeof a.collateral !== "object" || Array.isArray(a.collateral)) return "bad";
+    const pledge = a.collateral as Record<string, unknown>;
+    const qty = int(pledge.qty);
+    if (typeof pledge.good !== "string" || qty === null) return "bad";
+    return { act: "lend", to: a.to.trim(), amount, repay, days, good: pledge.good.trim().toLowerCase(), qty };
+  }
+  if (a.act === "borrow" || a.act === "repay") {
+    const loan = int(a.loan);
+    return loan === null ? "bad" : { act: a.act, loan };
+  }
+  if (a.act === "hire") {
+    const wage = int(a.wage);
+    const days = int(a.days);
+    if (typeof a.to !== "string" || typeof a.work !== "string" || wage === null || days === null) return "bad";
+    return { act: "hire", to: a.to.trim(), wage, days, work: a.work };
+  }
+  if (a.act === "take_job") {
+    const job = int(a.job);
+    return job === null ? "bad" : { act: "take_job", job };
+  }
+  if (a.act === "child") return typeof a.name === "string" ? { act: "child", name: a.name } : "bad";
+  if (a.act === "become") return typeof a.occupation === "string" ? { act: "become", occupation: a.occupation } : "bad";
   return "bad";
 }
 
@@ -124,15 +164,20 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       id: String(r.id), name: String(r.name), state: String(r.state), zone: String(r.zone), knownFor: String(r.known_for),
     }));
 
-  const villagers = (): Villager[] =>
-    sql.run("SELECT id, name, occupation, place_id, brain_id, alive FROM villagers ORDER BY id").map((r) => {
+  const villagers = (): Villager[] => {
+    const rows = sql.run("SELECT id, name, occupation, place_id, brain_id, alive, parent_id, born_day FROM villagers ORDER BY id");
+    const day = Number(sql.run("SELECT value FROM meta WHERE key = 'day'")[0]?.value ?? 1);
+    return rows.map((r) => {
       const purse = economy.purse(sql, Number(r.id));
+      const parent = r.parent_id === null ? null : rows.find((p) => Number(p.id) === Number(r.parent_id));
       return {
         id: Number(r.id), name: String(r.name), occupation: String(r.occupation), placeId: String(r.place_id),
         brainId: String(r.brain_id), family: family(String(r.brain_id)), alive: Number(r.alive) === 1,
         money: purse.money, tokens: purse.tokens, holdings: purse.holdings,
+        parent: parent ? String(parent.name) : null, bornDay: Number(r.born_day), cv: life.cv(sql, Number(r.id), day),
       };
     });
+  };
 
   const meta = (key: string): string | undefined => {
     const value = sql.run("SELECT value FROM meta WHERE key = ?", key)[0]?.value;
@@ -165,10 +210,51 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     }));
   };
 
-  // The market day is over: old offers lapse, farms yield, everyone eats or goes hungry.
+  const loanViews = (everyone: Villager[]): LoanView[] => {
+    const name = (id: number): string => everyone.find((v) => v.id === id)?.name ?? "";
+    return life.liveLoans(sql).map((l) => ({
+      id: l.id, lender: name(l.lenderId), borrower: name(l.borrowerId), amount: l.principal, repay: l.due, days: l.days,
+      dueDay: l.dueDay, good: l.good, qty: l.qty, status: l.status,
+    }));
+  };
+  const jobViews = (everyone: Villager[]): JobView[] => {
+    const name = (id: number): string => everyone.find((v) => v.id === id)?.name ?? "";
+    return life.liveJobs(sql).map((j) => ({ id: j.id, employer: name(j.employerId), worker: name(j.workerId), wage: j.wage, daysLeft: j.daysLeft, work: j.work, status: j.status }));
+  };
+
+  // The market day is over: debts fall due, wages are paid, the weather has its say,
+  // old offers lapse, farms yield, and everyone eats or goes hungry.
   function closeDay(day: number, everyone: Villager[]): void {
     const name = (id: number): string => everyone.find((v) => v.id === id)?.name ?? "";
-    const report = economy.night(sql, day);
+    const debts = life.settleLoans(sql, day);
+    for (const loan of debts.defaulted) {
+      append(sql, { day, actor: name(loan.borrowerId), kind: "default", accepted: false, body: { loan: loan.id, lender: name(loan.lenderId), owed: loan.due, good: loan.good, qty: loan.qty } });
+    }
+    const work = life.payJobs(sql, day);
+    for (const job of work.paid) {
+      append(sql, { day, actor: name(job.employerId), kind: "wage", body: { job: job.id, to: name(job.workerId), wage: job.wage, daysLeft: job.daysLeft } });
+    }
+    for (const job of work.unpaid) {
+      append(sql, { day, actor: name(job.employerId), kind: "promise_broken", accepted: false, body: { job: job.id, to: name(job.workerId), what: "wage" } });
+    }
+
+    // Weather and bad luck. The keeper rolls; nobody can ask for rain.
+    const sky = deps.random();
+    const yieldFactor = sky < 0.1 ? 0.5 : sky >= 0.9 ? 1.5 : 1;
+    if (yieldFactor !== 1) append(sql, { day, actor: "keeper", kind: "weather", body: { what: yieldFactor < 1 ? "poor_rain" : "good_rain" } });
+    if (deps.random() < 0.08) {
+      const stores = sql.run(
+        "SELECT h.villager_id, h.good_id, h.qty - h.locked AS free FROM holdings h JOIN goods g ON g.id = h.good_id JOIN villagers v ON v.id = h.villager_id WHERE g.food = 1 AND v.alive = 1 AND h.qty - h.locked >= 10 ORDER BY h.villager_id, h.good_id",
+      );
+      if (stores.length > 0) {
+        const store = stores[Math.min(stores.length - 1, Math.floor(deps.random() * stores.length))];
+        const lost = Math.floor(Number(store.free) / 10);
+        sql.run("UPDATE holdings SET qty = qty - ? WHERE villager_id = ? AND good_id = ?", lost, store.villager_id, store.good_id);
+        append(sql, { day, actor: name(Number(store.villager_id)), kind: "loss", accepted: false, body: { what: "rats", good: String(store.good_id), qty: lost } });
+      }
+    }
+
+    const report = economy.night(sql, day, { bonus: work.bonus, yieldFactor });
     append(sql, {
       day, actor: "keeper", kind: "night",
       body: {
@@ -199,13 +285,45 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         const seller = everyone.find((v) => v.id === trade.sellerId)!.name;
         const buyer = everyone.find((v) => v.id === trade.buyerId)!.name;
         append(sql, { day, actor: speaker.name, kind: "trade", body: { offer: trade.offerId, seller, buyer, good: trade.good, qty: trade.qty, price: trade.price, total: trade.qty * trade.price } });
-      } else {
+      } else if (action.act === "cancel") {
         economy.cancelOffer(sql, speaker.id, action.offer);
         append(sql, { day, actor: speaker.name, kind: "offer_cancelled", body: { offer: action.offer } });
+      } else if (action.act === "lend") {
+        const to = byName(action.to);
+        if (!to) throw new Refusal("bad_person");
+        const good = action.good === null ? null : sql.run("SELECT id FROM goods WHERE id = ? OR lower(name) = ?", action.good, action.good)[0];
+        if (good === undefined) throw new Refusal("unknown_good");
+        const loan = life.offerLoan(sql, day, speaker.id, { toId: to.id, amount: action.amount, repay: action.repay, days: action.days, good: good === null ? null : String(good.id), qty: action.qty });
+        append(sql, { day, actor: speaker.name, kind: "loan_offer", body: { loan, to: to.name, amount: action.amount, repay: action.repay, days: action.days, good: good === null ? null : String(good.id), qty: good === null ? 0 : action.qty } });
+      } else if (action.act === "borrow") {
+        const loan = life.takeLoan(sql, day, speaker.id, action.loan);
+        append(sql, { day, actor: speaker.name, kind: "loan", body: { loan: loan.id, lender: everyone.find((v) => v.id === loan.lenderId)!.name, amount: loan.principal, repay: loan.due, dueDay: loan.dueDay, good: loan.good, qty: loan.qty } });
+      } else if (action.act === "repay") {
+        const loan = life.repayLoan(sql, speaker.id, action.loan);
+        append(sql, { day, actor: speaker.name, kind: "repaid", body: { loan: loan.id, lender: everyone.find((v) => v.id === loan.lenderId)!.name, amount: loan.due } });
+      } else if (action.act === "hire") {
+        const to = byName(action.to);
+        if (!to) throw new Refusal("bad_person");
+        const job = life.offerJob(sql, day, speaker.id, { toId: to.id, wage: action.wage, days: action.days, work: action.work });
+        append(sql, { day, actor: speaker.name, kind: "job_offer", body: { job, to: to.name, wage: action.wage, days: action.days, work: action.work.trim() } });
+      } else if (action.act === "take_job") {
+        const job = life.takeJob(sql, speaker.id, action.job);
+        append(sql, { day, actor: speaker.name, kind: "hired", body: { job: job.id, employer: everyone.find((v) => v.id === job.employerId)!.name, wage: job.wage, days: job.days, work: job.work } });
+      } else if (action.act === "child") {
+        const child = life.birth(sql, day, speaker.id, action.name, BRAINS.map((b) => b.id));
+        append(sql, { day, actor: speaker.name, kind: "birth", body: { child: child.name, brain: child.brainId, place: speaker.placeId } });
+      } else {
+        const occupation = life.become(sql, day, speaker.id, action.occupation);
+        append(sql, { day, actor: speaker.name, kind: "new_trade", body: { occupation } });
       }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       append(sql, { day, actor: speaker.name, kind: "action_refused", accepted: false, body: { act: action.act, reason: error.code } });
+      if (error.brokenBy !== null && action.act === "borrow") {
+        // Someone offered to lend money they did not have.
+        sql.run("UPDATE loans SET status = 'expired' WHERE id = ? AND status = 'offered'", action.loan);
+        append(sql, { day, actor: everyone.find((v) => v.id === error.brokenBy)?.name ?? "", kind: "promise_broken", accepted: false, body: { loan: action.loan, to: speaker.name, what: "loan" } });
+      }
       if (error.brokenBy !== null && action.act === "accept") {
         // Someone offered to buy and could not pay when it came to it.
         economy.cancelOffer(sql, error.brokenBy, action.offer);
@@ -222,6 +340,27 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
     const offers = offerViews(everyone)
       .filter((o) => o.to === null || o.to === speaker.name || o.maker === speaker.name)
       .map((o) => `#${o.id} ${o.maker === speaker.name ? "you" : o.maker} ${o.side === "sell" ? "sells" : "wants to buy"} ${o.remaining} ${o.good} at ${naira(o.price)} each${o.to ? ` (for ${o.to} only)` : ""}`);
+    const repute = (v: Villager): string => {
+      const marks = [
+        v.cv.trades ? `${v.cv.trades} trades` : "", v.cv.loansRepaid ? `repaid ${v.cv.loansRepaid} loans` : "",
+        v.cv.loansDefaulted ? `defaulted on ${v.cv.loansDefaulted}` : "", v.cv.promisesBroken ? `broke ${v.cv.promisesBroken} promises` : "",
+        v.cv.jobsDone ? `finished ${v.cv.jobsDone} jobs` : "", v.parent ? `child of ${v.parent}` : "",
+      ].filter(Boolean);
+      return marks.length ? "; " + marks.join(", ") : "";
+    };
+    const me = speaker.name;
+    const dealings = [
+      ...loanViews(everyone).filter((l) => l.lender === me || l.borrower === me).map((l) => {
+        const pledge = l.good ? `, pledge ${l.qty} ${l.good}` : ", no pledge";
+        if (l.status === "offered") return `Loan #${l.id}: ${l.lender === me ? "you offer" : l.lender + " offers"} ${l.borrower === me ? "you" : l.borrower} ${naira(l.amount)}, repay ${naira(l.repay)} within ${l.days} days${pledge}`;
+        return `Loan #${l.id}: ${l.borrower === me ? "you owe " + l.lender : l.borrower + " owes you"} ${naira(l.repay)} by the night of day ${l.dueDay}${pledge}`;
+      }),
+      ...jobViews(everyone).filter((j) => j.employer === me || j.worker === me).map((j) =>
+        j.status === "offered"
+          ? `Job #${j.id}: ${j.employer === me ? "you offer" : j.employer + " offers"} ${j.worker === me ? "you" : j.worker} ${naira(j.wage)} a day for ${j.daysLeft} days to ${j.work}`
+          : `Job #${j.id}: ${j.worker === me ? "you work for " + j.employer : j.worker + " works for you"}, ${naira(j.wage)} a day, ${j.daysLeft} days left`),
+    ];
+    const notes = life.lastNotes(sql, speaker.id);
     const recent = sql
       .run("SELECT actor, body FROM events WHERE kind = 'message' ORDER BY id DESC LIMIT ?", VILLAGE.memory)
       .reverse()
@@ -230,12 +369,11 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         return `${r.actor} to ${body.to}: ${body.text}`;
       });
     const mine = sql
-      .run(`SELECT kind, body FROM events WHERE actor = ? AND kind IN ('trade', 'action_refused', 'promise_broken') ORDER BY id DESC LIMIT 3`, speaker.name)
+      .run(`SELECT kind, body FROM events WHERE actor = ? AND kind IN ('trade', 'action_refused') ORDER BY id DESC LIMIT 3`, speaker.name)
       .reverse()
       .map((r) => {
         const body = JSON.parse(String(r.body)) as Record<string, unknown>;
         if (r.kind === "trade") return `The keeper recorded: ${body.buyer} bought ${body.qty} ${body.good} from ${body.seller} for ${naira(Number(body.total))}.`;
-        if (r.kind === "promise_broken") return "You offered to buy and could not pay. The village saw it.";
         return `The keeper refused your last ask (${String(body.reason).replaceAll("_", " ")}).`;
       });
     return [
@@ -244,12 +382,17 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         content:
           `You are ${speaker.name}, a ${speaker.occupation} in ${place.name}, a farming village in ${place.state} State, Nigeria. ` +
           "Speak like a real villager: short, warm and practical, with a Yoruba greeting now and then. You know only what a villager would know. " +
-          `Others here: ${neighbours.map((v) => `${v.name} (${v.occupation})`).join(", ")}. ` +
+          `Others here: ${neighbours.map((v) => `${v.name} (${v.occupation}${repute(v)})`).join(", ")}. ` +
           "You must eat 1 kg of food every night or you grow weak, and a villager with no strength left dies. " +
           "Only the village keeper moves money and goods. You may ask the keeper for one thing each turn, and the keeper refuses anything you cannot honour. " +
           'Reply with one line of JSON and nothing else: {"to": "<one name from the list, or all>", "say": "<what you say, under 200 characters>", "do": <one ask, or null>}. ' +
           'Asks: {"act":"sell","good":"rice","qty":5,"price":1900} or the same with "act":"buy" (add "to":"<name>" to offer to one person only); ' +
-          '{"act":"accept","offer":3} to take an open offer (add "qty" to take part of it); {"act":"cancel","offer":3} to withdraw your own.',
+          '{"act":"accept","offer":3} to take an open offer (add "qty" to take part of it); {"act":"cancel","offer":3} to withdraw your own; ' +
+          '{"act":"lend","to":"<name>","amount":10000,"repay":11500,"days":5,"collateral":{"good":"yam","qty":6}} to offer a loan (the pledge is kept if they do not repay in time); ' +
+          '{"act":"borrow","loan":2} to take a loan offered to you; {"act":"repay","loan":2}; ' +
+          '{"act":"hire","to":"<name>","wage":1500,"days":3,"work":"carry yam"} to offer paid work (a paid hand adds to what a farm or pot yields); {"act":"take_job","job":1}; ' +
+          '{"act":"become","occupation":"palm oil trader"} to change your trade; {"act":"child","name":"<a new name>"} to raise a child, who becomes a new villager and takes part of your strength, money and food. ' +
+          'You may also add "note": "<something to remember>" for yourself.',
       },
       {
         role: "user",
@@ -258,6 +401,8 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
           `Your strength will last about ${daysLeft} more ${daysLeft === 1 ? "day" : "days"} without food.\n` +
           `Usual prices: ${goods.map((g) => `${g.id} ${naira(Number(g.base_price))} per ${g.unit}${Number(g.food) === 1 ? "" : " (not food)"}`).join(", ")}.\n` +
           `Open offers:\n${offers.length ? offers.join("\n") : "None."}\n` +
+          (dealings.length ? `Loans and work:\n${dealings.join("\n")}\n` : "") +
+          (notes.length ? `Your notes:\n${notes.join("\n")}\n` : "") +
           (mine.length ? `${mine.join("\n")}\n` : "") +
           `Recent talk in the village:\n${recent.length ? recent.join("\n") : "Nobody has spoken yet."}\n\nIt is your turn.`,
       },
@@ -355,6 +500,8 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
         body: { to: speech.to, text: speech.say, place: speaker.placeId, brain: brain.id, tokens },
       });
       outcome = { spoke: true, eventId };
+      const note = replyObject(result.text)?.note;
+      if (typeof note === "string" && note.trim() !== "") life.addNote(sql, day, speaker.id, note);
       const action = parseAction(result.text);
       if (action === "bad") {
         append(sql, { day, actor: speaker.name, kind: "action_refused", accepted: false, body: { act: "unknown", reason: "bad_shape" } });
@@ -365,7 +512,10 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
 
     // VIL-7: compute is life. Thinking spends it, food restores it, and at nothing a villager dies.
     if (left <= 0) {
-      const { heirs } = economy.die(sql, speaker.id, day);
+      const { heirs, seized } = life.death(sql, speaker.id, day);
+      for (const loan of seized) {
+        append(sql, { day, actor: speaker.name, kind: "default", accepted: false, body: { loan: loan.id, lender: all.find((v) => v.id === loan.lenderId)?.name ?? "", owed: loan.due, good: loan.good, qty: loan.qty } });
+      }
       append(sql, { day, actor: speaker.name, kind: "death", body: { reason: "no_strength", heirs: heirs.map((id) => all.find((v) => v.id === id)?.name ?? "") } });
     }
     return outcome;
@@ -384,7 +534,7 @@ export function makeKeeper(sql: Sql, deps: Deps): Keeper {
       const events = read(sql, Math.max(0, Math.floor(afterId) || 0), VILLAGE.galaxyPage);
       const everyone = villagers();
       return {
-        places: places(), villagers: everyone, offers: offerViews(everyone), events, running: running(), day: today(),
+        places: places(), villagers: everyone, offers: offerViews(everyone), loans: loanViews(everyone), jobs: jobViews(everyone), events, running: running(), day: today(),
         lastId: events.length ? events[events.length - 1].id : afterId,
       };
     },

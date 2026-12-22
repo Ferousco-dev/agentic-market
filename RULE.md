@@ -151,6 +151,9 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **VIL-19** Money is conserved. No code path creates or destroys naira. Money that leaves the village is counted, and a test checks the total after every kind of change.
 - **VIL-20** Every change to money or goods is all-or-nothing (`sql.atomic`), and so is every migration.
 - **VIL-21** The dead stay dead. A dead villager cannot speak, trade, eat or receive, and their open offers end with them.
+- **VIL-22** A reputation is counted from the keeper's records. No villager can write or edit their own.
+- **VIL-23** Text a villager chooses (a name, a trade, a task) must be plain letters, short, and checked before it is stored.
+- **VIL-24** Luck (weather, pests, road trouble) is rolled by the keeper's code. No villager can ask for it or see it coming.
 
 ## Stack (project rules)
 

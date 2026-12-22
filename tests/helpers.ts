@@ -32,6 +32,8 @@ export interface TestVillage {
   clock: { now: number };
   calls: Array<{ brain: string; prompt: string }>;
   replies: ChatResult[];
+  // Numbers the keeper will roll next, for weather and bad luck. Empty means a plain day.
+  luck: number[];
 }
 
 export function speech(to: string, say: string): ChatResult {
@@ -49,12 +51,14 @@ export function testVillage(): TestVillage {
   const clock = { now: Date.UTC(2026, 11, 22, 9, 0, 0) };
   const calls: TestVillage["calls"] = [];
   const replies: ChatResult[] = [];
+  const luck: number[] = [];
   const keeper = makeKeeper(sql, {
     now: () => clock.now,
+    random: () => luck.shift() ?? 0.5,
     chat: async (brain, messages) => {
       calls.push({ brain: brain.id, prompt: messages.map((m) => m.content).join("\n") });
       return replies.shift() ?? speech("all", "E kaaro o");
     },
   });
-  return { sql, keeper, clock, calls, replies };
+  return { sql, keeper, clock, calls, replies, luck };
 }

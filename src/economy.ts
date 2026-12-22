@@ -33,20 +33,20 @@ export interface Purse { money: number; tokens: number; holdings: Holding[] }
 export interface Offer { id: number; day: number; makerId: number; side: "sell" | "buy"; good: string; qty: number; remaining: number; price: number; toId: number | null }
 export interface Trade { offerId: number; sellerId: number; buyerId: number; good: string; qty: number; price: number }
 
-function whole(value: unknown, min: number, max: number): value is number {
+export function whole(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
-function alive(sql: Sql, id: number): boolean {
+export function alive(sql: Sql, id: number): boolean {
   return sql.run("SELECT 1 AS ok FROM villagers WHERE id = ? AND alive = 1", id).length === 1;
 }
 
-function free(sql: Sql, id: number, good: string): number {
+export function free(sql: Sql, id: number, good: string): number {
   const row = sql.run("SELECT qty - locked AS free FROM holdings WHERE villager_id = ? AND good_id = ?", id, good)[0];
   return row ? Number(row.free) : 0;
 }
 
-function give(sql: Sql, id: number, good: string, qty: number): void {
+export function give(sql: Sql, id: number, good: string, qty: number): void {
   sql.run(
     "INSERT INTO holdings (villager_id, good_id, qty) VALUES (?, ?, ?) ON CONFLICT (villager_id, good_id) DO UPDATE SET qty = qty + excluded.qty",
     id, good, qty,
@@ -163,7 +163,12 @@ export function spendTokens(sql: Sql, id: number, tokens: number): number {
 // VIL-7: a villager with no compute left dies and stays dead. What they owned goes to
 // their living children in equal parts, or to the village commons if they have none.
 export function die(sql: Sql, id: number, day: number): { heirs: number[] } {
-  return sql.atomic(() => {
+  return sql.atomic(() => estate(sql, id, day));
+}
+
+// The same, for callers already inside an all-or-nothing change.
+export function estate(sql: Sql, id: number, day: number): { heirs: number[] } {
+  {
     openOffers(sql).filter((o) => o.makerId === id).forEach((offer) => close(sql, offer, "cancelled"));
     sql.run("UPDATE villagers SET alive = 0, died_day = ?, tokens_left = 0 WHERE id = ?", day, id);
     const heirs = sql.run("SELECT id FROM villagers WHERE parent_id = ? AND alive = 1 ORDER BY id", id).map((r) => Number(r.id));
@@ -191,7 +196,7 @@ export function die(sql: Sql, id: number, day: number): { heirs: number[] } {
     sql.run("UPDATE villagers SET money = 0 WHERE id = ?", id);
     sql.run("DELETE FROM holdings WHERE villager_id = ?", id);
     return { heirs };
-  });
+  }
 }
 
 export interface NightReport {
@@ -204,16 +209,24 @@ export interface NightReport {
 
 // What happens when the market day closes: old offers lapse, farms and pots yield,
 // the supplier's lorry comes on its day, and everyone eats or goes hungry.
-export function night(sql: Sql, day: number): NightReport {
+export interface NightMods {
+  // Extra yield for an employer whose hired hands were paid today.
+  bonus?: Record<number, number>;
+  // Weather: 1 is a normal day.
+  yieldFactor?: number;
+}
+
+export function night(sql: Sql, day: number, mods: NightMods = {}): NightReport {
   return sql.atomic(() => {
     const report: NightReport = { expired: expireOffers(sql, day), produced: [], restocked: [], ate: [], hungry: [] };
     const living = sql.run("SELECT id, occupation, produces, output_per_day, money FROM villagers WHERE alive = 1 ORDER BY id");
 
     for (const v of living) {
-      if (v.produces && Number(v.output_per_day) > 0) {
-        give(sql, Number(v.id), String(v.produces), Number(v.output_per_day));
-        report.produced.push({ id: Number(v.id), good: String(v.produces), qty: Number(v.output_per_day) });
-      }
+      if (!v.produces || Number(v.output_per_day) <= 0) continue;
+      const qty = Math.floor(Number(v.output_per_day) * (mods.yieldFactor ?? 1)) + (mods.bonus?.[Number(v.id)] ?? 0);
+      if (qty <= 0) continue;
+      give(sql, Number(v.id), String(v.produces), qty);
+      report.produced.push({ id: Number(v.id), good: String(v.produces), qty });
     }
 
     if (day % ECONOMY.restockEveryDays === 0) {

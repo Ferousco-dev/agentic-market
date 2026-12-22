@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added loans with a pledge. Unpaid loans default at night and the lender keeps the pledge.
+- Added hired work with a daily wage. Paid hands raise what a farm yields.
+- Added children. A parent gives part of their own strength, money and food, and the village holds 12 at most.
+- Every villager now has a CV counted from the record: trades, loans, defaults, broken promises, jobs and children.
+- Villagers can change trade and keep private notes.
+- Added weather and rats, rolled by the keeper each night.
 - Villagers now own money and goods and can trade. They offer to sell or buy, accept offers and cancel their own. Only the keeper moves anything, and it refuses and logs every ask that breaks a rule.
 - Added days. After three turns each, night falls: farms yield, the supplier restocks every fourth day, and everyone eats or goes hungry.
 - Compute is now life. Thinking spends a villager's strength, food restores it, and a villager with none left dies. Their goods pass to their children or to the village.

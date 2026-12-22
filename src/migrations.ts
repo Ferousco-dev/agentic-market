@@ -168,6 +168,39 @@ INSERT INTO holdings (villager_id, good_id, qty) SELECT id, 'maize', 8 FROM vill
 INSERT INTO meta (key, value) VALUES ('day', '1'), ('commons_money', '0'), ('outside_money', '0');
 `,
   },
+  {
+    name: "0005_life",
+    sql: `
+CREATE TABLE loans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    lender_id INTEGER NOT NULL REFERENCES villagers (id),
+    borrower_id INTEGER NOT NULL REFERENCES villagers (id),
+    principal INTEGER NOT NULL CHECK (principal > 0),
+    due_amount INTEGER NOT NULL CHECK (due_amount >= principal),
+    days INTEGER NOT NULL CHECK (days > 0),
+    due_day INTEGER,
+    collateral_good TEXT REFERENCES goods (id),
+    collateral_qty INTEGER NOT NULL DEFAULT 0 CHECK (collateral_qty >= 0),
+    status TEXT NOT NULL DEFAULT 'offered' CHECK (status IN ('offered', 'active', 'repaid', 'defaulted', 'expired', 'void'))
+);
+CREATE INDEX loans_status ON loans (status);
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    employer_id INTEGER NOT NULL REFERENCES villagers (id),
+    worker_id INTEGER NOT NULL REFERENCES villagers (id),
+    wage INTEGER NOT NULL CHECK (wage > 0),
+    days INTEGER NOT NULL CHECK (days > 0),
+    days_left INTEGER NOT NULL CHECK (days_left >= 0),
+    work TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offered' CHECK (status IN ('offered', 'active', 'done', 'unpaid', 'expired', 'void'))
+);
+CREATE INDEX jobs_status ON jobs (status);
+ALTER TABLE villagers ADD COLUMN occupation_day INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE villagers ADD COLUMN last_birth_day INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 export function migrate(

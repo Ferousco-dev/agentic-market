@@ -113,18 +113,18 @@ function take(event, fresh) {
     }
     link.messages.push(event);
     if (fresh && !still) state.pulses.push({ link, from: event.actor, text: event.body.text, born: performance.now() });
-  } else if (event.kind === "trade") {
-    // Goods travel along the line from the seller to the buyer, and stay in it like talk.
-    const { seller, buyer } = event.body;
-    const key = linkKey(seller, buyer);
+  } else if (parties(event)) {
+    // Goods, money and work travel along the line between two people, and stay in it like talk.
+    const [from, to] = parties(event);
+    const key = linkKey(from, to);
     let link = state.links.get(key);
     if (!link) {
-      link = { key, a: seller, b: buyer, place: "village", messages: [] };
+      link = { key, a: from, b: to, place: "village", messages: [] };
       state.links.set(key, link);
     }
     const words = describe(event).text;
-    link.messages.push({ ...event, actor: seller, body: { ...event.body, to: buyer, text: words } });
-    if (fresh && !still) state.pulses.push({ link, from: seller, text: words, born: performance.now() });
+    link.messages.push({ ...event, actor: from, body: { ...event.body, to, text: words } });
+    if (fresh && !still) state.pulses.push({ link, from, text: words, born: performance.now() });
   } else if (fresh && !still && (event.accepted === false || event.kind === "death")) {
     state.stumbles.push({ name: event.actor, born: performance.now() });
   }
@@ -400,6 +400,24 @@ const REFUSALS = {
   own_offer: "it was their own offer",
   not_for_you: "that offer was for someone else",
   not_your_offer: "the offer was not theirs",
+  no_such_loan: "that loan is gone",
+  not_your_loan: "the loan was not theirs",
+  lender_cannot_pay: "the lender did not have the money",
+  bad_amount: "the amount made no sense",
+  bad_repayment: "the repayment was unfair or made no sense",
+  bad_days: "the number of days made no sense",
+  no_such_job: "that job is gone",
+  already_working: "they already have a job",
+  bad_wage: "the wage made no sense",
+  bad_words: "the words were not plain",
+  bad_name: "the name was not a plain name",
+  name_taken: "someone already has that name",
+  village_full: "the village is full",
+  too_young: "they are too young",
+  too_soon: "it is too soon",
+  too_weak: "they are too weak",
+  not_enough_food: "they do not have the food",
+  not_alive: "they have died",
   unknown_good: "nobody here trades that",
   bad_person: "there is no such person here",
   bad_quantity: "the amount made no sense",
@@ -413,7 +431,22 @@ function naira(amount) {
 
 function involves(event, name) {
   const body = event.body;
-  return event.actor === name || body.to === name || body.seller === name || body.buyer === name;
+  return [event.actor, body.to, body.seller, body.buyer, body.lender, body.employer, body.child].includes(name);
+}
+
+// Who something passed between, giver first. Null when it was not between two people.
+function parties(event) {
+  const body = event.body;
+  switch (event.kind) {
+    case "trade": return [body.seller, body.buyer];
+    case "loan": return [body.lender, event.actor];
+    case "repaid": return [event.actor, body.lender];
+    case "default": return body.qty ? [event.actor, body.lender] : null;
+    case "hired": return [event.actor, body.employer];
+    case "wage": return [event.actor, body.to];
+    case "birth": return [event.actor, body.child];
+    default: return null;
+  }
 }
 
 // One plain line for everything that is not talk.
@@ -429,7 +462,31 @@ function describe(event) {
     case "action_refused":
       return { tone: "quiet", who: event.actor, text: `asked the keeper and was refused: ${REFUSALS[body.reason] ?? "it broke a rule"}` };
     case "promise_broken":
+      if (body.what === "loan") return { tone: "quiet", who: event.actor, text: `offered ${body.to} a loan and did not have the money` };
+      if (body.what === "wage") return { tone: "quiet", who: event.actor, text: `could not pay ${body.to}'s wage, and lost the worker` };
       return { tone: "quiet", who: event.actor, text: `promised to buy from ${body.to} and could not pay` };
+    case "loan_offer":
+      return { tone: "deal", who: event.actor, text: `offers ${body.to} a loan of ${naira(body.amount)}, to repay ${naira(body.repay)} in ${body.days} ${body.days === 1 ? "day" : "days"}${body.good ? `, against ${body.qty} ${body.good}` : ""}` };
+    case "loan":
+      return { tone: "deal", who: `${body.lender} to ${event.actor}`, text: `lent ${naira(body.amount)}, due back as ${naira(body.repay)} by night ${body.dueDay}` };
+    case "repaid":
+      return { tone: "deal", who: `${event.actor} to ${body.lender}`, text: `repaid a loan with ${naira(body.amount)}` };
+    case "default":
+      return { tone: "quiet", who: event.actor, text: `did not repay ${body.lender}${body.qty ? `, who keeps the ${body.qty} ${body.good} pledged` : ""}` };
+    case "job_offer":
+      return { tone: "deal", who: event.actor, text: `offers ${body.to} work: ${body.work}, ${naira(body.wage)} a day for ${body.days} ${body.days === 1 ? "day" : "days"}` };
+    case "hired":
+      return { tone: "deal", who: event.actor, text: `now works for ${body.employer}: ${body.work}` };
+    case "wage":
+      return { tone: "deal", who: `${event.actor} to ${body.to}`, text: `paid a wage of ${naira(body.wage)}` };
+    case "birth":
+      return { tone: "deal", who: event.actor, text: `has a child, ${body.child}` };
+    case "new_trade":
+      return { tone: "keeper", who: event.actor, text: `is now a ${body.occupation}` };
+    case "weather":
+      return { tone: "keeper", who: `Day ${event.day}`, text: body.what === "poor_rain" ? "poor rain: farms yield half" : "good rain: farms yield more" };
+    case "loss":
+      return { tone: "quiet", who: event.actor, text: `lost ${body.qty} ${body.good} to rats` };
     case "missed_day":
       return { tone: "quiet", who: event.actor, text: "missed the day: the model was resting" };
     case "death":
@@ -444,10 +501,17 @@ function describe(event) {
 }
 
 function belongings(villager) {
-  if (!villager.alive) return "Has died.";
+  const cv = villager.cv;
+  const record = [
+    cv.trades ? `${cv.trades} ${cv.trades === 1 ? "trade" : "trades"}` : "", cv.loansRepaid ? `repaid ${cv.loansRepaid}` : "",
+    cv.loansDefaulted ? `defaulted on ${cv.loansDefaulted}` : "", cv.promisesBroken ? `broke ${cv.promisesBroken} ${cv.promisesBroken === 1 ? "promise" : "promises"}` : "",
+    cv.jobsDone ? `finished ${cv.jobsDone} ${cv.jobsDone === 1 ? "job" : "jobs"}` : "", cv.children ? `${cv.children} ${cv.children === 1 ? "child" : "children"}` : "",
+  ].filter(Boolean).join(", ");
+  const story = `${villager.parent ? `Child of ${villager.parent}. ` : ""}${cv.age} ${cv.age === 1 ? "day" : "days"} old${record ? `: ${record}` : ""}.`;
+  if (!villager.alive) return `Has died. ${story}`;
   const goods = villager.holdings.map((h) => `${h.qty} ${h.good.replace("_", " ")}`).join(", ");
   const days = Math.floor(villager.tokens / 4200);
-  return `Has ${naira(villager.money)}${goods ? ` and ${goods}` : ""}. Strength for about ${days} ${days === 1 ? "day" : "days"} without food.`;
+  return `${story} Has ${naira(villager.money)}${goods ? ` and ${goods}` : ""}. Strength for about ${days} ${days === 1 ? "day" : "days"} without food.`;
 }
 
 function renderTalk() {

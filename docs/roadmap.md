@@ -10,12 +10,13 @@
 
 - Stage 1 economy: money, goods, offers, trades, days, eating, death by lost compute (2026-12-22, a real trade seen on this machine).
 
+- Stage 2: loans with a pledge, hired work, CVs, children, new trades, notes, weather (2026-12-22, tests only; one short live run).
+
 ## Now
-- Stage 2: loans with collateral, hiring and CVs, births, random events.
+- Travel: real places, paid trips, driver agents, far markets, spoilage.
 
 ## Next
-1. Travel: real places, goods from where they really come from, trips that cost money and days, driver agents, spoilage on the road.
-2. The watching page, next round: travel and families on the sky, pushed updates instead of polling, the owner's logo.
+1. The watching page, next round: travel and families on the sky, pushed updates instead of polling, the owner's logo.
 3. Launch on Cloudflare (needs the owner's yes, sign-in and live secrets).
 4. Stage 4: Notion, Sheets, web access, open-source music and journals.
 

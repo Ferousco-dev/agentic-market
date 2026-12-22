@@ -24,6 +24,7 @@ export class Village extends DurableObject {
     };
     this.keeper = makeKeeper(sql, {
       now: () => Date.now(),
+      random: () => Math.random(),
       chat: async (brain, messages) => {
         const key = providerKey(env, brain.provider);
         const baseUrl = PROVIDER_BASE_URLS[brain.provider];
