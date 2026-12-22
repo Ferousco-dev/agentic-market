@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed the git hooks, the CI workflow and the editor settings from the repo to keep it small. The checks still run with `node scripts/check.mjs`.
 - Added travel. Real roads join the village to Bodija, Mile 12, Zaki Biam and Dawanau, and a trip takes one to three days.
 - A driver is a villager. A passenger offers a fare, the driver agrees, and the driver pays the road. Drivers can also go alone.
 - Far markets buy and sell at set prices: yam is cheap in Zaki Biam, beans and maize in Dawanau, and palm oil sells dear in the north.
