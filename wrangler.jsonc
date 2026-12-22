@@ -1,0 +1,11 @@
+{
+  "name": "agentic-market",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "VILLAGE", "class_name": "Village" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Village"] }]
+}

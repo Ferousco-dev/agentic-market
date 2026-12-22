@@ -142,11 +142,18 @@ These come from the brief in `docs/brief.pdf`. Where they disagree with a rule a
 - **VIL-10** Every research figure is saved with source, date, place and unit. Never mix a 1kg price with a 50kg bag or a paint bucket.
 - **VIL-11** The aim is believable villagers we can watch. When a choice is between economic precision and visible, realistic behaviour, pick behaviour.
 - **VIL-12** Never look like spam to a provider. One call at a time per provider, paced well under its limit, with a pause between calls. On a "slow down" reply, wait as long as it says, then back off further; after repeated refusals, stop calling that provider for the day. One account per provider, never extra accounts to get more quota, and only providers whose terms allow automated use.
+- **VIL-13** Places are real Nigerian places and goods come from where they really come from (`research/places.md`). No coordinates are needed: the map is a list of places and the roads between them.
+- **VIL-14** Travel costs money and days, and goes through the keeper like any trade. A driver is an agent who is paid for the trip. Goods on the road can spoil.
+- **VIL-15** A villager only says what comes after its private thinking. The AI layer strips thinking before anything is logged or shown.
 
 ## Stack (project rules)
 
-- **STACK-1** Python standard library only until the owner approves a dependency (DATA-1). Tests use `unittest`.
-- **STACK-2** SQLite for stage 1. The brief names Postgres; we move when the village outgrows one file. Recorded in `docs/decisions/0001-stack.md`.
-- **STACK-3** This replaces the provider order in ARCH-8: villagers run on many free providers on purpose. All calls still go through one AI layer (`village/` module, added in stage 1).
-- **STACK-4** Keys are read only by `village/config.py`. Nothing else reads `.env` or prints a key. `.env` is owner-only (`0600`).
+- **STACK-1** No outside packages until the owner approves each one (DATA-1). The code uses only what Cloudflare Workers and Node give. Tests use Node's own test runner.
+- **STACK-2** *Retired.* SQLite in one local file. Replaced by STACK-6 when the owner chose Cloudflare on 2026-12-22.
+- **STACK-3** This replaces the provider order in ARCH-8: villagers run on many free providers on purpose. All calls still go through one AI layer (one module in `src/`, added in stage 1).
+- **STACK-4** Provider keys are read only in `src/config.ts`. Nothing prints a key. Local keys live in `.dev.vars` (owner-only, `0600`); live keys are set by the owner with `wrangler secret put`, never typed into a command or chat.
 - **STACK-5** The watching page is one password-protected page for the owner. Design follows the owner's standards: Satoshi, Hugeicons, no browser blue.
+- **STACK-6** Everything runs on Cloudflare: one Worker in TypeScript, and one Durable Object per village as the keeper, with its own SQLite storage. See `docs/decisions/0002-cloudflare.md`.
+- **STACK-7** Logic that can be tested without Cloudflare stays in modules that do not import `cloudflare:workers`, so Node can test it. Only `src/village.ts` and `src/index.ts` touch the platform.
+- **STACK-8** The keeper refuses to start unless the database itself blocks edits and deletes of log rows.
+- **STACK-9** Deploys and live secrets are the owner's call every time. Nothing deploys without a yes in that conversation.

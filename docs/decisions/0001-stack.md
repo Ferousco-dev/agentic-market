@@ -1,6 +1,6 @@
 # 0001 Stack for stage 1
 
-Date: 2026-12-22. Status: proposed by the builder agent, not yet confirmed by the owner.
+Date: 2026-12-22. Status: replaced by 0002 on the same day.
 
 ## Decision
 - Python 3 standard library only. No packages to download.

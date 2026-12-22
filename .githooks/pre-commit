@@ -12,9 +12,8 @@ case "$branch" in
     echo "Branch '$branch' is named after a tool or is vague. Use type/what-it-fixes."
     exit 1 ;;
 esac
-if git diff --cached --name-only | grep -Eq '(^|/)\.env($|\.)' && \
-   git diff --cached --name-only | grep -Ev '\.env\.example$' | grep -Eq '(^|/)\.env($|\.)'; then
-  echo "An env file is staged. Unstage it: git restore --staged <file>"
+if git diff --cached --name-only | grep -Ev '\.env\.example$' | grep -Eq '(^|/)(\.env|\.dev\.vars)($|\.)'; then
+  echo "A secret file is staged. Unstage it: git restore --staged <file>"
   exit 1
 fi
 exit 0
